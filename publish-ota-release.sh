@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the current firmware and publish it to R2 for OTA distribution.
+# Build the current firmware and publish it to the deployment's private R2 bucket.
 # Devices on an older version will pick this up on next boot.
 #
 # Releasing a new version:
@@ -9,7 +9,6 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 DEVICE="${FIRMWARE_DEVICE:-m5-stick}"
-BUCKET="m5-stick-assets"
 
 usage() {
   echo "Usage: $0 [m5-stick|waveshare]" >&2
@@ -40,8 +39,6 @@ FIRMWARE_DIR="devices/firmware/$DEVICE"
 CONFIG_H="$FIRMWARE_DIR/src/Config.h"
 CREDENTIALS_H="$FIRMWARE_DIR/src/credentials.h"
 PLATFORMIO_INI="$FIRMWARE_DIR/platformio.ini"
-KEY_PREFIX="chat-stick/firmware/$DEVICE"
-
 if [[ ! -d "$FIRMWARE_DIR" ]]; then
   echo "Error: unknown firmware device '$DEVICE'" >&2
   usage
@@ -57,6 +54,10 @@ if [[ -z "$PIO_ENV" ]]; then
 fi
 
 FIRMWARE_BIN="$FIRMWARE_DIR/.pio/build/$PIO_ENV/firmware.bin"
+PIO_BIN="${PIO_BIN:-$HOME/.platformio/penv/bin/pio}"
+if [[ ! -x "$PIO_BIN" ]]; then
+  PIO_BIN=$(command -v pio)
+fi
 
 VERSION=$(grep -E "constexpr int FIRMWARE_VERSION" "$CONFIG_H" | grep -oE "[0-9]+" | head -1)
 if [[ -z "$VERSION" ]]; then
@@ -125,13 +126,11 @@ else
   echo "Local FIRMWARE_VERSION v$VERSION is already ahead"
 fi
 
-KEY="$KEY_PREFIX/firmware-v$VERSION.bin"
-
-echo "Publishing $DEVICE firmware v$VERSION → $BUCKET/$KEY"
+echo "Publishing $DEVICE firmware v$VERSION"
 echo
 
 echo "[2/3] Building firmware..."
-(cd "$FIRMWARE_DIR" && pio run)
+(cd "$FIRMWARE_DIR" && "$PIO_BIN" run)
 
 if [[ ! -f "$FIRMWARE_BIN" ]]; then
   echo "Error: $FIRMWARE_BIN not found after build" >&2
@@ -139,10 +138,21 @@ if [[ ! -f "$FIRMWARE_BIN" ]]; then
 fi
 
 SIZE=$(wc -c < "$FIRMWARE_BIN" | tr -d ' ')
+BUCKET="${OTA_BUCKET:-chat-stick-umang-assets}"
+KEY="chat-stick/firmware/$DEVICE/firmware-v$VERSION.bin"
 
 echo
-echo "[3/3] Uploading $SIZE bytes to R2..."
-(cd server && npx wrangler r2 object put "$BUCKET/$KEY" --file="../$FIRMWARE_BIN" --remote)
+if [[ -n "${CLOUDFLARE_ENV_FILE:-}" ]]; then
+  set -a
+  source "$CLOUDFLARE_ENV_FILE"
+  set +a
+fi
+
+echo "[3/3] Uploading $SIZE bytes to R2: $BUCKET/$KEY"
+(cd server && npx wrangler r2 object put "$BUCKET/$KEY" \
+  --file="../$FIRMWARE_BIN" \
+  --content-type="application/octet-stream" \
+  --remote)
 
 echo
 echo "Published $DEVICE firmware v$VERSION ($SIZE bytes)"

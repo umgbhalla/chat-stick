@@ -1,4 +1,4 @@
-name = "m5-live"
+name = "chat-stick"
 main = "src/index.ts"
 compatibility_date = "2025-01-01"
 compatibility_flags = ["nodejs_compat"]
@@ -10,7 +10,7 @@ bindings = [
 
 [[migrations]]
 tag = "v1"
-new_classes = ["LiveSession"]
+new_sqlite_classes = ["LiveSession"]
 
 # Workers AI for embeddings
 [ai]
@@ -22,27 +22,26 @@ binding = "VECTORIZE"
 index_name = "chat-stick-docs"
 
 # D1 Database for conversation history.
-# Create with `wrangler d1 create m5-live-conversations` and paste the
+# Create with `wrangler d1 create chat-stick-conversations` and paste the
 # returned database_id below.
 [[d1_databases]]
 binding = "DB"
-database_name = "m5-live-conversations"
+database_name = "chat-stick-conversations"
 database_id = "REPLACE_WITH_YOUR_D1_ID"
 migrations_dir = "migrations"
 
 # Environment variables (set via wrangler secret)
-# wrangler secret put GEMINI_API_KEY
+# wrangler secret put OPENROUTER_API_KEY
 # wrangler secret put HISTORY_API_TOKEN
 # wrangler secret put ADMIN_API_TOKEN
 # wrangler secret put DEVICE_AUTH_TOKEN
 
-# Optional R2 storage (OTA firmware + per-device assets).
+# R2 storage for OTA firmware and optional per-device assets.
 # Layout:
 #   chat-stick/firmware/m5-stick/firmware-v<N>.bin
 #   chat-stick/firmware/waveshare/firmware-v<N>.bin
 #   chat-stick/assets/<device-id>/images/<chat-id>-<stamp>.png
-# When STORAGE is unbound, OTA is disabled and generated images are still
-# rendered on the device but not persisted. The show_image tool works either way.
+# OTA checks return no update when STORAGE is unbound; uploads fall back to D1.
 # [[r2_buckets]]
 # binding = "STORAGE"
 # bucket_name = "your-bucket-name"

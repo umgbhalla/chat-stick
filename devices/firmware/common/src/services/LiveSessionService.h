@@ -201,8 +201,12 @@ public:
   /// Verify that at least one configured endpoint is reachable.
   bool pingServer();
 
-  /// Send a start-of-turn message.
-  bool sendStart();
+  /**
+   * @brief Send a start-of-turn message.
+   * @param transcriptOnly True to request transcription without an assistant
+   * response.
+   */
+  bool sendStart(bool transcriptOnly = false);
 
   /// Send an end-of-turn message.
   bool sendStop();

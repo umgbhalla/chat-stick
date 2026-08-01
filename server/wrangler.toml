@@ -1,4 +1,4 @@
-name = "m5-live"
+name = "chat-stick-umang"
 main = "src/index.ts"
 compatibility_date = "2025-01-01"
 compatibility_flags = ["nodejs_compat"]
@@ -10,39 +10,14 @@ bindings = [
 
 [[migrations]]
 tag = "v1"
-new_classes = ["LiveSession"]
+new_sqlite_classes = ["LiveSession"]
 
-# Workers AI for embeddings
-[ai]
-binding = "AI"
-
-# Vectorize for doc search
-[[vectorize]]
-binding = "VECTORIZE"
-index_name = "chat-stick-docs"
-
-# D1 Database for conversation history
 [[d1_databases]]
 binding = "DB"
-database_name = "m5-live-conversations"
-database_id = "62046691-699e-438f-9b0a-f34435bcb3d3"
+database_name = "chat-stick-umang"
+database_id = "1bf28e4c-2151-49cf-b2e3-98d693385fc9"
 migrations_dir = "migrations"
 
-# Environment variables (set via wrangler secret)
-# wrangler secret put GEMINI_API_KEY
-# wrangler secret put HISTORY_API_TOKEN
-
-# R2 bucket layout (OTA picks the highest N from firmware-v<N>.bin):
-#   chat-stick/firmware/firmware-v<N>.bin
-#   chat-stick/assets/<device-id>/images/<key>.png
 [[r2_buckets]]
 binding = "STORAGE"
-bucket_name = "m5-stick-assets"
-
-# Outbound email via Cloudflare Email Routing.
-# steve@tldraw.com is verified as a destination.
-# wrangler secret put EMAIL_SENDER     # steve@teamldraw.com
-# wrangler secret put EMAIL_RECIPIENT  # steve@tldraw.com
-[[send_email]]
-name = "EMAIL"
-destination_address = "steve@tldraw.com"
+bucket_name = "chat-stick-umang-assets"

@@ -1,4 +1,4 @@
-GEMINI_API_KEY=your-gemini-api-key-here
+OPENROUTER_API_KEY=your-openrouter-api-key-here
 HISTORY_API_TOKEN=your-history-api-token-here
 
 # Optional but recommended for deployed devices/admin endpoints.
@@ -6,6 +6,11 @@ HISTORY_API_TOKEN=your-history-api-token-here
 # firmware/src/credentials.h before flashing or publishing OTA.
 # ADMIN_API_TOKEN=your-admin-api-token-here
 # DEVICE_AUTH_TOKEN=your-device-auth-token-here
+
+# Optional OpenRouter audio overrides.
+# OPENROUTER_MODEL=openai/gpt-audio
+# OPENROUTER_TRANSCRIPTION_MODEL=openai/gpt-audio-mini
+# OPENROUTER_VOICE=alloy
 
 # Optional: outbound email via Cloudflare Email Routing.
 # Required only if you uncommented the [[send_email]] block in wrangler.toml.

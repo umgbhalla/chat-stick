@@ -108,6 +108,9 @@ public:
    */
   bool setImage(const uint8_t *packed, size_t packedLen, int width, int height);
 
+  /// Render text as a centered QR code stored in the image buffer.
+  bool setQrCode(const String &text);
+
   /// Remove any stored body image.
   void clearImage();
 

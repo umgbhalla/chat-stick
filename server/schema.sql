@@ -42,3 +42,43 @@ CREATE TABLE IF NOT EXISTS tool_log (
 
 CREATE INDEX IF NOT EXISTS idx_tool_log_device ON tool_log(device_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_tool_log_chat ON tool_log(chat_id);
+
+CREATE TABLE IF NOT EXISTS files (
+  device_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY (device_id, path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_files_device_updated ON files(device_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  device_id TEXT NOT NULL,
+  chat_id TEXT,
+  prompt TEXT NOT NULL,
+  enhanced_prompt TEXT,
+  dithered_key TEXT,
+  original_key TEXT,
+  packed_bits TEXT NOT NULL,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_images_device_created ON images(device_id, created_at);
+
+CREATE TABLE IF NOT EXISTS uploads (
+  device_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  content BLOB NOT NULL,
+  updated_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY (device_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_uploads_device_updated
+  ON uploads(device_id, updated_at);

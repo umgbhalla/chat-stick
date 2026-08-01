@@ -25,6 +25,9 @@ struct DeviceCapabilities {
   /// Whether this board persists preferred server endpoint selection.
   bool endpointPreference = false;
 
+  /// Whether the device exposes the opt-in BLE transcript keyboard mode.
+  bool bleKeyboard = false;
+
   /// Whether boot log display is supported on this board.
   bool bootDisplay = false;
 

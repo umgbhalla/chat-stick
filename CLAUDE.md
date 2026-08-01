@@ -4,10 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-A handheld voice assistant built on ESP32-S3 devices: M5StickS3 and Waveshare ESP32-S3 Touch AMOLED 1.8. Hold a button, talk, release to hear the AI respond. Audio streams over WiFi/WebSocket to a Cloudflare Worker, which relays it to Google's Gemini 3.1 Live API for speech-to-speech AI.
+A handheld voice assistant built on ESP32-S3 devices: M5StickS3 and Waveshare ESP32-S3 Touch AMOLED 1.8. Hold a button, talk, release to hear the AI respond. Audio streams over WiFi/WebSocket to a Cloudflare Worker, which relays each turn to OpenRouter GPT Audio for speech-to-speech AI.
 
 ```
-ESP32-S3 device ──WebSocket──▶ Cloudflare Worker (Durable Object) ──WebSocket──▶ Gemini Live API
+ESP32-S3 device ──WebSocket──▶ Cloudflare Worker (Durable Object) ──SSE──▶ OpenRouter GPT Audio
   mic/speaker/display        relay + tool handling                           speech-to-speech AI
 ```
 
@@ -17,7 +17,7 @@ Two independent codebases in one repo:
 
 - **`devices/firmware/m5-stick/`** — PlatformIO/Arduino C++ project targeting M5StickS3
 - **`devices/firmware/waveshare/`** — PlatformIO/Arduino C++ project targeting Waveshare ESP32-S3 Touch AMOLED 1.8
-- **`server/`** — Cloudflare Worker (TypeScript) with Durable Objects, D1, Vectorize, Workers AI
+- **`server/`** — Cloudflare Worker (TypeScript) with Durable Objects, D1, R2, and optional Vectorize/Workers AI
 
 ## Build & Run Commands
 
@@ -54,15 +54,13 @@ Serial port is configured in `platformio.ini` (`upload_port`/`monitor_port`). Up
 ### Server
 
 - **Entry point**: `server/src/index.ts` — HTTP router handling `/ws`, `/health`, `/history/:deviceId`, `/session/:chatId`, `/firmware/check`, `/firmware/download`, and admin endpoints
-- **`LiveSession` Durable Object** (`server/src/live-session.ts`) — one instance per device. Manages dual WebSocket connections (device ↔ Gemini), routes tool calls, tracks transcriptions, persists conversation history to D1. The full tool schema sent to Gemini lives here — when adding/renaming a tool, update both the declaration array and the `case` dispatch
+- **`LiveSession` Durable Object** (`server/src/openrouter-session.ts`) — one instance per device. Converts each completed device audio turn to an OpenRouter streaming request, relays PCM audio and tool calls, and persists conversation history to D1
 - **Tool call routing**:
-  - Server-side tools (handled in `live-session.ts`): `search_docs`, `web_fetch`, `new_conversation`, `new_chat`; file-CRUD `list_files`, `read_file`, `write_file`, `append_to_file`, `search_files`; image tools `show_image`, `list_recent_images`, `search_images`, `show_saved_image`; and `email_me` when email is configured
-  - Device-side tools (forwarded as JSON over the device WebSocket; response relayed back to Gemini): `set_brightness`, `set_volume`, `set_speaker`, `set_external_speaker_gain`, `set_voice`, `show_text`, `play_sound`, `play_melody`, `power_off`, `get_device_status`, and timer tools `set_timer`, `list_timers`, `cancel_timer`, `extend_timer`
-- **Image generation** (`server/src/image-gen.ts`, `server/src/images.ts`) — `show_image` calls Google Imagen, dithers to a 232×112 1-bit bitmap (chat text area, rows 1–7 of the 240×135 LCD — see `designs.md`), sends packed bits to the device, and stores both the dithered + original PNGs in R2 plus a record in the D1 `images` table. `list_recent_images` / `search_images` / `show_saved_image` recall by id without regeneration. While generation runs, the server sends `show_image_pending` / `show_image_failed` frames so the device can show a pulse animation
-- **Optional email** (`server/src/email.ts`) — `email_me` tool is only declared to Gemini when the `[[send_email]]` binding plus `EMAIL_SENDER`/`EMAIL_RECIPIENT` secrets are all present. Cloudflare Email Routing requires the recipient to be pre-verified, so this is for self-notifications only. See README "Optional: Email Notifications"
+  - Server-side tools: keyword docs search and device-scoped file CRUD
+  - Device-side tools: brightness, volume, speaker, gain, text, sounds, melodies, power, status, and timers
 - **Docs search** (`server/src/docs-search.ts`) — keyword search (in-memory JSON index) with vector search fallback (Cloudflare Vectorize + Workers AI embeddings)
 - **Device files** (`server/src/files.ts`) — device-scoped notes/files in D1, every query filtered by `device_id`. `MAX_FILE_BYTES = 100_000`. Append uses SQL concat for atomicity (no read-then-write)
-- **D1 schema** — authoritative source is `server/migrations/`: `0001_initial.sql` (`conversations`/`message_log`/`tool_log`), `0002_files.sql` (`files`), `0003_images.sql` (`images`). `server/schema.sql` is a snapshot reference. Apply with `wrangler d1 migrations apply --local` (or `--remote`)
+- **D1 schema** — authoritative source is `server/migrations/`: `0001_initial.sql` (`conversations`/`message_log`/`tool_log`), `0002_files.sql` (`files`), `0003_images.sql` (`images`), and `0004_uploads.sql` (`uploads`). `server/schema.sql` is a snapshot reference. Apply with `wrangler d1 migrations apply --local` (or `--remote`)
 
 ### Firmware
 
@@ -82,36 +80,36 @@ Serial port is configured in `platformio.ini` (`upload_port`/`monitor_port`). Up
 
 ### Key Data Flows
 
-1. **Voice exchange**: Button A press → mic capture at 16kHz → PCM chunks over WebSocket → server base64-encodes → Gemini `realtimeInput` → Gemini responds with audio parts → server decodes base64 → raw PCM binary frames back to device → speaker playback at 24kHz
-2. **Tool calls**: Gemini emits `toolCall` → server handles server-side tools directly, forwards device-side tools as JSON → device executes and sends `tool_response` → server relays `toolResponse` to Gemini
+1. **Voice exchange**: Button A press → mic capture at 16kHz → PCM chunks over WebSocket → server sends the completed turn to OpenRouter → streamed audio deltas become raw PCM binary frames → speaker playback at 24kHz
+2. **Tool calls**: OpenRouter emits streamed tool-call arguments → server handles server-side tools directly or forwards device-side tools as JSON → device executes and returns `tool_response` → server continues the model turn
 3. **Startup session**: On boot, device starts with no `chat_id` so the server creates a fresh conversation. Previous conversations remain available through the Resume chat menu.
 
 ## Credentials
 
 All deployment-specific config is gitignored. Templates exist at:
-- `server/.dev.vars.example` → `server/.dev.vars` (GEMINI_API_KEY, HISTORY_API_TOKEN, optional ADMIN_API_TOKEN, DEVICE_AUTH_TOKEN, EMAIL_SENDER/EMAIL_RECIPIENT)
+- `server/.dev.vars.example` → `server/.dev.vars` (OPENROUTER_API_KEY, HISTORY_API_TOKEN, optional ADMIN_API_TOKEN and DEVICE_AUTH_TOKEN)
 - `server/wrangler.toml.example` → `server/wrangler.toml` (Cloudflare bindings — D1 database_id, optional `[[send_email]]` and `[[r2_buckets]]` blocks). The committed `wrangler.toml.example` is the canonical structure; do not edit `wrangler.toml` expecting forks to inherit it
 - `devices/firmware/<device>/src/credentials.h.example` → `devices/firmware/<device>/src/credentials.h` (server endpoints, optional device token, WiFi networks)
 
 ## Audio Format
 
-- Input (mic → Gemini): 16-bit PCM, 16kHz, mono
-- Output (Gemini → speaker): 16-bit PCM, 24kHz, mono
+- Input (mic → OpenRouter): 16-bit PCM, 16kHz, mono
+- Output (OpenRouter → speaker): 16-bit PCM, 24kHz, mono
 - Short/silent clips are detected and ignored (MIN_TURN_BYTES, SILENCE_AVG_ABS_THRESHOLD)
 
 ## Convenience Scripts (repo root)
 
 - `./flash.sh [m5-stick|waveshare] [--monitor]` — build firmware and upload over USB
 - `./deploy.sh` — `wrangler deploy` the Cloudflare Worker
-- `./publish-ota-release.sh [m5-stick|waveshare]` — bump version if needed, build firmware, and upload `firmware-v<N>.bin` to R2 under `chat-stick/firmware/<device>/`
-- `./publish.sh` — publish OTA + deploy worker (chains the two above)
+- `./publish-ota-release.sh [m5-stick|waveshare]` — bump version if needed, build firmware, and publish it to private R2
+- `./publish.sh` — deploy worker + publish OTA (chains the two above)
 
 ## Releasing Firmware (OTA)
 
 1. Run `./publish-ota-release.sh m5-stick` or `./publish-ota-release.sh waveshare`
 2. Devices running an older version pick up the new binary on next boot via `/firmware/check` → `/firmware/download`
 
-The worker auto-detects the highest `firmware-v<N>.bin` per device in R2; there's no separate version registry. Because `credentials.h` is compiled into the binary, **never commit or publish built `.bin` files** — `strings` will surface WiFi creds and the worker URL.
+The worker selects the highest private R2 firmware release per device. Because `credentials.h` is compiled into the binary, **never commit built `.bin` files** — `strings` will surface WiFi creds and the worker URL.
 
 ## Display Layout
 

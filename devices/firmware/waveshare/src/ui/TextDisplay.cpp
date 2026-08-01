@@ -5,6 +5,7 @@
 #include "../hal/Board.h"
 #include "SmartBrickFont.h"
 #include <esp_heap_caps.h>
+#include <qrcode.h>
 #include <string.h>
 
 namespace {
@@ -186,6 +187,44 @@ bool TextDisplay::setImage(const uint8_t *packed, size_t packedLen, int width,
   _imageWidth = width;
   _imageHeight = height;
   return true;
+}
+
+bool TextDisplay::setQrCode(const String &text) {
+  constexpr uint8_t version = 7;
+  constexpr int quietModules = 4;
+  uint8_t qrData[512] = {0};
+  QRCode qr;
+  qrcode_initText(&qr, qrData, version, ECC_LOW, text.c_str());
+
+  const int modules = qr.size + quietModules * 2;
+  const int scale = min(kImageW, kImageH) / modules;
+  const int size = modules * scale;
+  const size_t bytes = static_cast<size_t>((size * size + 7) / 8);
+  uint8_t *packed = static_cast<uint8_t *>(calloc(bytes, 1));
+  if (!packed || scale < 1) {
+    free(packed);
+    return false;
+  }
+
+  for (int y = 0; y < qr.size; y++) {
+    for (int x = 0; x < qr.size; x++) {
+      if (!qrcode_getModule(&qr, x, y)) {
+        continue;
+      }
+      const int left = (x + quietModules) * scale;
+      const int top = (y + quietModules) * scale;
+      for (int py = top; py < top + scale; py++) {
+        for (int px = left; px < left + scale; px++) {
+          const size_t bit = static_cast<size_t>(py) * size + px;
+          packed[bit / 8] |= 0x80 >> (bit % 8);
+        }
+      }
+    }
+  }
+
+  const bool ok = setImage(packed, bytes, size, size);
+  free(packed);
+  return ok;
 }
 
 void TextDisplay::clearImage() {

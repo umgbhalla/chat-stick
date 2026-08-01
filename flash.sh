@@ -12,6 +12,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 DEVICE="${FIRMWARE_DEVICE:-m5-stick}"
 PORT="${FIRMWARE_PORT:-${PORT:-}}"
 MONITOR=false
+PIO_BIN="${PIO_BIN:-$HOME/.platformio/penv/bin/pio}"
+if [[ ! -x "$PIO_BIN" ]]; then
+  PIO_BIN=$(command -v pio)
+fi
 
 usage() {
   echo "Usage: $0 [m5-stick|waveshare] [--monitor] [--port /dev/cu.usbmodem101]" >&2
@@ -65,7 +69,7 @@ if [[ -z "$PORT" ]]; then
     echo "Error: no ESP serial port found." >&2
     echo "Connect the device over a data-capable USB cable or put it in bootloader mode, then retry." >&2
     echo "Visible ports:" >&2
-    pio device list >&2 || true
+    "$PIO_BIN" device list >&2 || true
     exit 1
   fi
 
@@ -80,8 +84,8 @@ if [[ -z "$PORT" ]]; then
 fi
 
 echo "Using $PORT for $DEVICE"
-(cd "$FIRMWARE_DIR" && pio run -t upload --upload-port "$PORT")
+(cd "$FIRMWARE_DIR" && "$PIO_BIN" run -t upload --upload-port "$PORT")
 
 if $MONITOR; then
-  (cd "$FIRMWARE_DIR" && pio device monitor --port "$PORT")
+  (cd "$FIRMWARE_DIR" && "$PIO_BIN" device monitor --port "$PORT")
 fi

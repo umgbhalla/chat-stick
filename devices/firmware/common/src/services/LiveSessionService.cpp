@@ -440,9 +440,14 @@ bool LiveSessionService::pingServer() {
 
 /**
  * @brief Send a start-of-turn JSON message to the server.
+ * @param transcriptOnly True to skip assistant generation for this turn.
  * @return True when the message was sent.
  */
-bool LiveSessionService::sendStart() { return _ws.send("{\"type\":\"start\"}"); }
+bool LiveSessionService::sendStart(bool transcriptOnly) {
+  return _ws.send(transcriptOnly
+                      ? "{\"type\":\"start\",\"transcript_only\":true}"
+                      : "{\"type\":\"start\"}");
+}
 
 /**
  * @brief Send an end-of-turn JSON message to the server.

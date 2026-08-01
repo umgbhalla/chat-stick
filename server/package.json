@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "test:emulator": "node scripts/emulate-device.mjs"
   },
   "dependencies": {
     "mimetext": "^3.0.28",

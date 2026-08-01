@@ -2,10 +2,29 @@
 
 #include "Config.h"
 #include "credentials.h"
+#include <ESPmDNS.h>
 #include <WiFi.h>
 #include <stdarg.h>
 #include <string.h>
 #include <time.h>
+
+namespace {
+String htmlEscape(const String &input) {
+  String output;
+  output.reserve(input.length());
+  for (size_t i = 0; i < input.length(); i++) {
+    switch (input[i]) {
+    case '&': output += "&amp;"; break;
+    case '<': output += "&lt;"; break;
+    case '>': output += "&gt;"; break;
+    case '\"': output += "&quot;"; break;
+    case '\'': output += "&#39;"; break;
+    default: output += input[i];
+    }
+  }
+  return output;
+}
+} // namespace
 
 void WiFiService::init() {
   _prefsReady = _prefs.begin(kPrefsNamespace, false);
@@ -17,12 +36,12 @@ void WiFiService::init() {
 }
 
 void WiFiService::poll() {
-  if (!_captivePortalActive) {
-    return;
+  if (_captivePortalActive) {
+    _dnsServer.processNextRequest();
   }
-
-  _dnsServer.processNextRequest();
-  _portalServer.handleClient();
+  if (_portalServerActive) {
+    _portalServer.handleClient();
+  }
 }
 
 bool WiFiService::connectKnownNetworks() {
@@ -171,9 +190,15 @@ bool WiFiService::startCaptivePortal() {
   _dnsServer.start(kDnsPort, "*", WiFi.softAPIP());
   configureCaptivePortalRoutes();
   _portalServer.begin();
+  _portalServerActive = true;
   _captivePortalActive = true;
   _portalProvisioned = false;
   _provisionedSsid = "";
+
+  MDNS.end();
+  if (MDNS.begin("stick")) {
+    MDNS.addService("http", "tcp", 80);
+  }
 
   log("Captive portal started: SSID=%s IP=%s", kCaptivePortalSsid,
       WiFi.softAPIP().toString().c_str());
@@ -183,9 +208,13 @@ bool WiFiService::startCaptivePortal() {
 void WiFiService::stopCaptivePortal() {
   if (_captivePortalActive) {
     _dnsServer.stop();
-    _portalServer.stop();
     _captivePortalActive = false;
   }
+  if (_portalServerActive) {
+    _portalServer.stop();
+    _portalServerActive = false;
+  }
+  MDNS.end();
 
   if (WiFi.getMode() != WIFI_OFF) {
     WiFi.softAPdisconnect(true);
@@ -398,6 +427,14 @@ bool WiFiService::connectToNetwork(const String &ssid, const String &password,
     }
     WiFi.setSleep(WIFI_PS_MIN_MODEM);
     configTime(0, 0, NTP_SERVER);
+    configureCaptivePortalRoutes();
+    _portalServer.begin();
+    _portalServerActive = true;
+    MDNS.end();
+    if (MDNS.begin("stick")) {
+      MDNS.addService("http", "tcp", 80);
+      log("Local setup available at http://stick.local");
+    }
     return true;
   }
 
@@ -484,19 +521,30 @@ String WiFiService::portalHtml(const String &message) const {
   html += "form{display:grid;gap:.75rem}input,select,button{font:inherit;padding:.75rem;border-radius:.5rem;border:1px solid #444}";
   html += "button{background:#fff;color:#111;font-weight:700}small{color:#bbb}.msg{padding:.75rem;border-radius:.5rem;background:#1d3b24;color:#d7ffd7}</style></head><body>";
   html += "<h1>chat-stick WiFi setup</h1>";
+  if (isConnected()) {
+    html += "<p>Connected to <strong>";
+    html += htmlEscape(ssid());
+    html += "</strong> at ";
+    html += localIp();
+    html += ".</p><p><a href='https://";
+    html += PRODUCTION_SERVER_ADDRESS;
+    html += "/control'>Open durable files and uploads</a></p>";
+    html += "<p><small>This launcher remains available at http://stick.local on this WiFi.</small></p></body></html>";
+    return html;
+  }
   html += "<p>Join this device, then submit your WiFi credentials. The device will save them and reconnect automatically.</p>";
   if (!message.isEmpty()) {
     html += "<div class='msg'>";
-    html += message;
+    html += htmlEscape(message);
     html += "</div>";
   }
   html += "<form method='post' action='/save'>";
   html += "<label>Network<select name='ssid'><option value=''>Choose a network</option>";
   for (int i = 0; i < _scanResultCount; i++) {
     html += "<option value='";
-    html += _scanResults[i];
+    html += htmlEscape(_scanResults[i]);
     html += "'>";
-    html += _scanResults[i];
+    html += htmlEscape(_scanResults[i]);
     html += "</option>";
   }
   html += "</select></label>";
@@ -514,6 +562,10 @@ void WiFiService::handlePortalRoot() {
 }
 
 void WiFiService::handlePortalSave() {
+  if (!_captivePortalActive) {
+    _portalServer.send(403, "text/plain", "WiFi changes require setup mode");
+    return;
+  }
   String selectedSsid = _portalServer.arg("ssid");
   String manualSsid = _portalServer.arg("manual_ssid");
   String password = _portalServer.arg("password");

@@ -35,6 +35,7 @@ const DeviceCapabilities kCapabilities = {.externalSpeakerSwitch = false,
                                           .batteryVoltage = true,
                                           .usbPowerStatus = true,
                                           .endpointPreference = true,
+                                          .bleKeyboard = true,
                                           .bootDisplay =
                                               SHOW_BOOT_LOG_ON_DISPLAY,
                                           .debugDisplay =

@@ -1,13 +1,17 @@
-import { LiveSession } from './live-session'
+import { LiveSession } from './openrouter-session'
 import { indexDocs, vectorSearch } from './docs-search'
+import { controlPage, handleFiles, handleUploads } from './control'
 
 export { LiveSession }
 
 export interface Env {
 	LIVE_SESSION: DurableObjectNamespace
-	GEMINI_API_KEY: string
-	AI: Ai
-	VECTORIZE: VectorizeIndex
+	OPENROUTER_API_KEY: string
+	OPENROUTER_MODEL?: string
+	OPENROUTER_TRANSCRIPTION_MODEL?: string
+	OPENROUTER_VOICE?: string
+	AI?: Ai
+	VECTORIZE?: VectorizeIndex
 	DB: D1Database
 	HISTORY_API_TOKEN: string
 	ADMIN_API_TOKEN?: string
@@ -18,16 +22,22 @@ export interface Env {
 const LEGACY_FIRMWARE_PREFIX = 'chat-stick/firmware/'
 const FIRMWARE_DEVICE_IDS = new Set(['m5-stick', 'waveshare'])
 
+type FirmwareRelease = {
+	version: number
+	key: string
+	size?: number
+}
+
 async function findLatestFirmware(
 	env: Env,
 	device: string
-): Promise<{ version: number; key: string } | null> {
+	): Promise<FirmwareRelease | null> {
 	if (!env.STORAGE) return null
+	let latest: FirmwareRelease | null = null
 	const prefixes =
 		device === 'm5-stick'
 			? [`chat-stick/firmware/${device}/`, LEGACY_FIRMWARE_PREFIX]
 			: [`chat-stick/firmware/${device}/`]
-	let latest: { version: number; key: string } | null = null
 	for (const prefix of prefixes) {
 		const list = await env.STORAGE.list({ prefix })
 		for (const obj of list.objects) {
@@ -37,7 +47,7 @@ async function findLatestFirmware(
 			if (!match) continue
 			const version = Number(match[1])
 			if (!latest || version > latest.version) {
-				latest = { version, key: obj.key }
+				latest = { version, key: obj.key, size: obj.size }
 			}
 		}
 	}
@@ -52,7 +62,19 @@ export default {
 			return new Response(null, { headers: corsHeaders() })
 		}
 
-		switch (url.pathname) {
+			switch (url.pathname) {
+			case '/control':
+				return controlPage()
+
+			case '/api/files':
+			case '/api/uploads':
+				if (!isAuthorizedAdminRequest(request, env)) {
+					return new Response('Unauthorized', { status: 401, headers: corsHeaders() })
+				}
+				return url.pathname === '/api/files'
+					? handleFiles(request, env)
+					: handleUploads(request, env)
+
 			case '/ws': {
 				const upgrade = request.headers.get('Upgrade')
 				if (upgrade !== 'websocket') {
@@ -75,7 +97,8 @@ export default {
 				if (!isAuthorizedAdminRequest(request, env)) {
 					return new Response('Unauthorized', { status: 401, headers: corsHeaders() })
 				}
-				return indexDocs(env)
+				if (!env.AI || !env.VECTORIZE) return new Response('Vector search is not configured', { status: 503 })
+				return indexDocs({ AI: env.AI, VECTORIZE: env.VECTORIZE })
 
 			// Admin: test vector search
 			case '/admin/search': {
@@ -83,7 +106,8 @@ export default {
 					return new Response('Unauthorized', { status: 401, headers: corsHeaders() })
 				}
 				const q = url.searchParams.get('q') || 'hello'
-				return vectorSearch(q, env)
+				if (!env.AI || !env.VECTORIZE) return new Response('Vector search is not configured', { status: 503 })
+				return vectorSearch(q, { AI: env.AI, VECTORIZE: env.VECTORIZE })
 			}
 
 			case '/health':
@@ -109,37 +133,40 @@ export default {
 				const device = resolveFirmwareDevice(url)
 				const latest = await findLatestFirmware(env, device)
 				const updateAvailable = !!latest && latest.version > currentVersion
+				const downloadUrl = updateAvailable && latest
+					? await createFirmwareDownloadUrl(url, env, device, latest.version)
+					: ''
 				return json({
 					available: updateAvailable,
 					latest_version: latest?.version ?? currentVersion,
 					notes: '',
-					download_url: updateAvailable
-						? `${url.origin}/firmware/download?device=${encodeURIComponent(device)}`
-						: '',
+					download_url: downloadUrl,
 				})
 			}
 
 			case '/firmware/download': {
 				const device = resolveFirmwareDevice(url)
+				if (!(await isAuthorizedFirmwareDownloadRequest(request, env, device))) {
+					return new Response('Unauthorized', { status: 401 })
+				}
 				const latest = await findLatestFirmware(env, device)
-				if (!env.STORAGE || !latest) {
+				if (!latest) {
 					return new Response('Firmware download unavailable', { status: 404 })
 				}
-
-				const object = await env.STORAGE.get(latest.key)
-				if (!object) {
-					return new Response('Firmware not found', { status: 404 })
+				const requestedVersion = Number(url.searchParams.get('version') || '0')
+				if (requestedVersion && requestedVersion !== latest.version) {
+					return new Response('Firmware version unavailable', { status: 404 })
 				}
 
+				if (!env.STORAGE) return new Response('Firmware download unavailable', { status: 404 })
+				const object = await env.STORAGE.get(latest.key)
+				if (!object) return new Response('Firmware not found', { status: 404 })
 				const headers = new Headers()
 				object.writeHttpMetadata(headers)
 				headers.set('etag', object.httpEtag)
 				headers.set('content-length', object.size.toString())
 				headers.set('content-type', headers.get('content-type') || 'application/octet-stream')
-				headers.set(
-					'content-disposition',
-					`attachment; filename="${latest.key.split('/').pop()}"`
-				)
+				headers.set('content-disposition', `attachment; filename="firmware-v${latest.version}.bin"`)
 				return new Response(object.body, { headers })
 			}
 
@@ -218,7 +245,7 @@ export default {
 function corsHeaders(): HeadersInit {
 	return {
 		'Access-Control-Allow-Origin': '*',
-		'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+		'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
 		'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Admin-Token, X-Device-Token, X-History-Token',
 	}
 }
@@ -237,6 +264,62 @@ function json(payload: unknown, init?: ResponseInit): Response {
 function resolveFirmwareDevice(url: URL): string {
 	const requested = url.searchParams.get('device') || 'm5-stick'
 	return FIRMWARE_DEVICE_IDS.has(requested) ? requested : 'm5-stick'
+}
+
+async function createFirmwareDownloadUrl(
+	requestUrl: URL,
+	env: Env,
+	device: string,
+	version: number
+): Promise<string> {
+	const secret = env.DEVICE_AUTH_TOKEN?.trim()
+	if (!secret) return ''
+
+	const signature = await signFirmwareDownload(secret, device, version)
+	const downloadUrl = new URL('/firmware/download', requestUrl.origin)
+	downloadUrl.searchParams.set('device', device)
+	downloadUrl.searchParams.set('version', String(version))
+	downloadUrl.searchParams.set('signature', signature)
+	return downloadUrl.toString()
+}
+
+async function isAuthorizedFirmwareDownloadRequest(
+	request: Request,
+	env: Env,
+	device: string
+): Promise<boolean> {
+	const secret = env.DEVICE_AUTH_TOKEN?.trim()
+	if (!secret) return false
+	if (isAuthorizedDeviceRequest(request, env)) return true
+
+	const url = new URL(request.url)
+	const version = Number(url.searchParams.get('version') || '0')
+	const signature = url.searchParams.get('signature') || ''
+	if (!Number.isInteger(version) || version <= 0 || !signature) return false
+
+	const expected = await signFirmwareDownload(secret, device, version)
+	return secureTokenEquals(signature, expected)
+}
+
+async function signFirmwareDownload(
+	secret: string,
+	device: string,
+	version: number
+): Promise<string> {
+	const encoder = new TextEncoder()
+	const key = await crypto.subtle.importKey(
+		'raw',
+		encoder.encode(secret),
+		{ name: 'HMAC', hash: 'SHA-256' },
+		false,
+		['sign']
+	)
+	const bytes = new Uint8Array(
+		await crypto.subtle.sign('HMAC', key, encoder.encode(`${device}:${version}`))
+	)
+	let binary = ''
+	for (const byte of bytes) binary += String.fromCharCode(byte)
+	return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 function isAuthorizedHistoryRequest(request: Request, env: Env): boolean {

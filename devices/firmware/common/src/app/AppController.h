@@ -4,6 +4,7 @@
 #include "hal/DeviceCapabilities.h"
 #include "input/ButtonStateMachine.h"
 #include "services/AudioService.h"
+#include "services/BleKeyboardService.h"
 #include "services/LiveSessionService.h"
 #include "power/PowerManager.h"
 #include "services/SettingsStore.h"
@@ -47,7 +48,13 @@ private:
   /**
    * @brief Menu screens available from the UI overlay.
    */
-  enum class MenuState { Home, Device, ResumeChat, Updates };
+  enum class MenuState {
+    Home,
+    Device,
+    BleKeyboard,
+    ResumeChat,
+    Updates,
+  };
 
   /**
    * @brief Async loading status for menu screens backed by network requests.
@@ -157,6 +164,9 @@ private:
 
   /// Whether the current recording has been committed to the server.
   bool _recordingCommitted = false;
+
+  /// Whether the active turn should return transcription without an AI reply.
+  bool _dictationOnlyTurn = false;
 
   /// Whether the startup checklist should be shown in Connecting state.
   bool _startupChecklistVisible = true;
@@ -301,6 +311,12 @@ private:
 
   /// Live chat session transport service.
   LiveSessionService _live;
+
+  /// Opt-in BLE HID keyboard for typing user transcripts into a paired host.
+  BleKeyboardService _bleKeyboard;
+
+  /// Most recently rendered BLE connection-state generation.
+  uint32_t _bleKeyboardStateVersion = 0;
 
   /// Persistent settings store.
   SettingsStore _settings;

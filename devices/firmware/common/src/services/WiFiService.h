@@ -145,6 +145,9 @@ private:
   /// Whether the captive portal is currently running.
   bool _captivePortalActive = false;
 
+  /// Whether the local HTTP control launcher is running.
+  bool _portalServerActive = false;
+
   /// Whether portal HTTP routes have been installed.
   bool _portalRoutesConfigured = false;
 

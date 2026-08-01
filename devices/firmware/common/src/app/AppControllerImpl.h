@@ -127,6 +127,13 @@ void AppController::setup() {
     }
   };
   callbacks.onTurnComplete = [this]() {
+    if (_dictationOnlyTurn) {
+      _dictationOnlyTurn = false;
+      _turn.clearResponse();
+      _turn.clearPendingReset();
+      setAppState(AppState::Ready, "Ready");
+      return;
+    }
     // Ignore turnComplete signals that arrive before any audio for the current
     // turn — they're stale from a prior turn that the user interrupted.
     _turn.noteTurnComplete();
@@ -196,6 +203,10 @@ void AppController::setup() {
   };
   callbacks.onTranscript = [this, applyPendingTurnReset](
                                const String &source, const String &text) {
+    if (source == "user") {
+      _bleKeyboard.queueText(text);
+      return;
+    }
     if (source != "model") {
       return;
     }
@@ -210,12 +221,14 @@ void AppController::setup() {
     serviceUi();
   };
   callbacks.onError = [this](const String &category, const String &error) {
+    _dictationOnlyTurn = false;
     const ErrorCategory mapped = category == "gemini_unavailable"
                                      ? ErrorCategory::GeminiUnavailable
                                      : ErrorCategory::ServerRefused;
     setErrorState(mapped, "Server error", error);
   };
   callbacks.onIgnoredAudio = [this](const String &reason) {
+    _dictationOnlyTurn = false;
     Log::client("Recording",
                 "ignored by server reason=%s chunks=%d failed=%d bytes=%u "
                 "capture_failures=%d",
@@ -339,6 +352,13 @@ void AppController::setup() {
 void AppController::loop() {
   Board::update();
 
+  _bleKeyboard.poll();
+  const uint32_t bleStateVersion = _bleKeyboard.stateVersion();
+  if (bleStateVersion != _bleKeyboardStateVersion) {
+    _bleKeyboardStateVersion = bleStateVersion;
+    _screenDirty = true;
+  }
+
   processPlayback();
 
   const bool audioActive = _appState == AppState::Playing;
@@ -428,9 +448,7 @@ void AppController::connectNetworkStack() {
   renderIfNeeded();
 
   if (!_wifi.connectKnownNetworks()) {
-    _startupChecklistVisible = false;
-    setErrorState(ErrorCategory::WiFiTimeout, "WiFi failed",
-                  "A retry  B hold menu");
+    startCaptivePortalFlow();
     return;
   }
 
@@ -528,6 +546,7 @@ void AppController::performPowerOff(bool allowIdleDeepSleep) {
 
 void AppController::shutdownHardware() {
   Log::client("Power", "powering off");
+  _bleKeyboard.disable();
   _live.disconnect();
   _wifi.disconnect();
   _audio.stopPlayback();
@@ -919,7 +938,8 @@ void AppController::navigateBackFromMenu() {
     return;
   }
 
-  if (_menuState == MenuState::Updates) {
+  if (_menuState == MenuState::Updates ||
+      _menuState == MenuState::BleKeyboard) {
     openMenu(MenuState::Device);
     return;
   }
@@ -971,17 +991,44 @@ void AppController::selectCurrentMenuItem() {
       openMenu(MenuState::Updates);
       return;
     }
-    if (Board::capabilities().externalSpeakerSwitch && _menuSelection == 3) {
-      const bool next = !_settings.useExternalSpeaker();
-      _settings.setUseExternalSpeaker(next);
-      _audio.setUseExternalSpeaker(next);
-      _screenDirty = true;
+    {
+      int index = 3;
+      if (Board::capabilities().bleKeyboard) {
+        if (_menuSelection == index) {
+          openMenu(MenuState::BleKeyboard);
+          return;
+        }
+        index++;
+      }
+      if (Board::capabilities().externalSpeakerSwitch &&
+          _menuSelection == index) {
+        const bool next = !_settings.useExternalSpeaker();
+        _settings.setUseExternalSpeaker(next);
+        _audio.setUseExternalSpeaker(next);
+        _screenDirty = true;
+        return;
+      }
+      if (Board::capabilities().externalSpeakerSwitch) {
+        index++;
+      }
+      if (_menuSelection == index) {
+        performPowerOff();
+      }
       return;
     }
-    if (_menuSelection ==
-        (Board::capabilities().externalSpeakerSwitch ? 4 : 3)) {
-      performPowerOff();
+
+  case MenuState::BleKeyboard:
+    if (_menuSelection == 0) {
+      openMenu(MenuState::Device);
       return;
+    }
+    if (_menuSelection == 2) {
+      if (_bleKeyboard.enabled()) {
+        _bleKeyboard.disable();
+      } else {
+        _bleKeyboard.enable();
+      }
+      _screenDirty = true;
     }
     return;
 
@@ -1021,7 +1068,10 @@ int AppController::menuItemCount() const {
   case MenuState::Home:
     return 4;
   case MenuState::Device:
-    return Board::capabilities().externalSpeakerSwitch ? 5 : 4;
+    return 4 + (Board::capabilities().bleKeyboard ? 1 : 0) +
+           (Board::capabilities().externalSpeakerSwitch ? 1 : 0);
+  case MenuState::BleKeyboard:
+    return 4;
   case MenuState::ResumeChat:
     return _historyCount > 0 ? 1 + _historyCount : 2;
   case MenuState::Updates:
@@ -1040,6 +1090,8 @@ String AppController::menuTitle() const {
     return "Menu";
   case MenuState::Device:
     return "Device";
+  case MenuState::BleKeyboard:
+    return "BLE keyboard";
   case MenuState::ResumeChat:
     return "Resume";
   case MenuState::Updates:
@@ -1074,12 +1126,50 @@ String AppController::menuItemLabel(int index) const {
     if (index == 2) {
       return "Check for updates";
     }
-    if (Board::capabilities().externalSpeakerSwitch && index == 3) {
-      return _settings.useExternalSpeaker() ? "Speaker: external"
-                                            : "Speaker: internal";
+    {
+      int itemIndex = 3;
+      if (Board::capabilities().bleKeyboard) {
+        if (index == itemIndex) {
+          return "BLE keyboard";
+        }
+        itemIndex++;
+      }
+      if (Board::capabilities().externalSpeakerSwitch) {
+        if (index == itemIndex) {
+          return _settings.useExternalSpeaker() ? "Speaker: external"
+                                                : "Speaker: internal";
+        }
+        itemIndex++;
+      }
+      if (index == itemIndex) {
+        return "Turn off";
+      }
     }
-    if (index == (Board::capabilities().externalSpeakerSwitch ? 4 : 3)) {
-      return "Turn off";
+    return "";
+
+  case MenuState::BleKeyboard:
+    if (index == 0) {
+      return "Go back";
+    }
+    if (index == 1) {
+      if (_bleKeyboard.failed()) {
+        return "Status: unavailable";
+      }
+      if (_bleKeyboard.pairingFailed()) {
+        return "Status: pairing failed";
+      }
+      if (_bleKeyboard.connected()) {
+        return "Status: connected";
+      }
+      return _bleKeyboard.enabled() ? "Status: advertising" : "Status: off";
+    }
+    if (index == 2) {
+      return _bleKeyboard.enabled() ? "Stop keyboard" : "Start pairing";
+    }
+    if (index == 3) {
+      return _bleKeyboard.enabled() && !_bleKeyboard.connected()
+                 ? "PIN: " + String(_bleKeyboard.pairingCode())
+                 : "Pair: Chat Stick Keyboard";
     }
     return "";
 
@@ -1236,10 +1326,18 @@ void AppController::startFreshConversation() {
 
 void AppController::startCaptivePortalFlow() {
   _live.disconnect();
+  _startupChecklistVisible = false;
   if (_wifi.startCaptivePortal()) {
     setAppState(AppState::Connecting, "WiFi setup");
-    setToolTextImmediate("Join AP\n" + _wifi.captivePortalSsid() + "\nOpen " +
-                         _wifi.captivePortalIp() + "\nSubmit WiFi form");
+#if defined(CHAT_STICK_SETUP_QR)
+    if (_imagePresent) {
+      _display.clearImage();
+    }
+    const String qr = "WIFI:T:nopass;S:" + _wifi.captivePortalSsid() + ";;";
+    _imagePresent = _display.setQrCode(qr);
+#endif
+    setToolTextImmediate("Scan QR to join\n" + _wifi.captivePortalSsid() +
+                         "\nOpen stick.local\nSubmit WiFi form");
   } else {
     setErrorState(ErrorCategory::WiFiTimeout, "Portal failed",
                   "Could not start setup AP");
@@ -1418,6 +1516,11 @@ void AppController::startRecording() {
     Log::client("Recording", "start rejected: menu open");
     return;
   }
+  if (_bleKeyboard.enabled() && !_bleKeyboard.connected()) {
+    Log::client("Recording", "dictation rejected: BLE host disconnected");
+    setAppState(AppState::Ready, "Pair keyboard first");
+    return;
+  }
   _powerManager.registerActivity();
   _audio.stopPlayback();
   clearDebugText();
@@ -1435,6 +1538,7 @@ void AppController::startRecording() {
   }
   _turn.beginRecording(millis());
   _recordingCommitted = false;
+  _dictationOnlyTurn = false;
   _preCommitAudioChunkCount = 0;
   setAppState(AppState::Recording, "Listening...");
   renderIfNeeded();
@@ -1469,7 +1573,8 @@ void AppController::stopRecording() {
   _recordingCommitted = false;
   _preCommitAudioChunkCount = 0;
   _turn.beginThinking(millis());
-  setAppState(AppState::Thinking, "Thinking...");
+  setAppState(AppState::Thinking,
+              _dictationOnlyTurn ? "Transcribing..." : "Thinking...");
 }
 
 bool AppController::commitRecording() {
@@ -1477,7 +1582,8 @@ bool AppController::commitRecording() {
     return true;
   }
 
-  if (!_live.sendStart()) {
+  const bool dictationOnly = _bleKeyboard.enabled();
+  if (!_live.sendStart(dictationOnly)) {
     Log::client("Recording", "start send failed");
     setDebugText("DBG start send fail");
     _recordingCommitted = false;
@@ -1488,6 +1594,7 @@ bool AppController::commitRecording() {
   }
 
   _recordingCommitted = true;
+  _dictationOnlyTurn = dictationOnly;
   for (int i = 0; i < _preCommitAudioChunkCount; i++) {
     sendAudioChunk(_preCommitAudio + i * kCaptureChunkSamples,
                    kCaptureChunkSamples * sizeof(int16_t));
@@ -1502,6 +1609,7 @@ void AppController::discardRecording(const String &reason) {
   _turn.clearPendingReset();
   _turn.clearResponse();
   _recordingCommitted = false;
+  _dictationOnlyTurn = false;
   _preCommitAudioChunkCount = 0;
   setAppState(AppState::Ready, "Ready");
 }
@@ -1680,6 +1788,7 @@ void AppController::processTextReveal() {
 }
 
 void AppController::serviceUi() {
+  _bleKeyboard.poll();
   processTextReveal();
   renderIfNeeded();
 }
@@ -1732,7 +1841,8 @@ void AppController::processMenuFetches() {
 }
 
 void AppController::processPower() {
-  if (_appRegion != AppRegion::Menu && _appState == AppState::Ready &&
+  if (!_bleKeyboard.enabled() && _appRegion != AppRegion::Menu &&
+      _appState == AppState::Ready &&
       (_timers.count() == 0 || IDLE_DEEP_SLEEP_ENABLED)) {
     _powerManager.update();
   }
@@ -1866,18 +1976,26 @@ String AppController::buildBodyText() const {
     return _statusText.isEmpty() ? String("Starting...") : _statusText;
 
   case AppState::Ready:
-    return "Hi, how can I help? Hold the big button and speak to get a "
-           "response.";
+    if (_bleKeyboard.enabled()) {
+      return _bleKeyboard.connected()
+                 ? "Keyboard connected. Focus a text field, then hold the "
+                   "talk button and speak."
+                 : "Pair Chat Stick Keyboard from your host's Bluetooth "
+                   "settings first.";
+    }
+    return "Ready. Hold the talk button and speak.";
 
   case AppState::Recording:
-    return "Hi, how can I help? Hold the big button and speak to get a "
-           "response.";
+    if (_dictationOnlyTurn || _bleKeyboard.enabled()) {
+      return "Listening for dictation...";
+    }
+    return "Listening... Release the talk button to send.";
 
   case AppState::Thinking:
-    return "Thinking...";
+    return _dictationOnlyTurn ? "Transcribing..." : "Thinking...";
 
   case AppState::Playing:
-    return "";
+    return "Speaking... Hold the talk button to interrupt.";
 
   case AppState::ConfirmReset:
     return "Are you sure? Reset will remove data and restart into the last "
