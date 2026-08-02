@@ -70,7 +70,7 @@ constexpr unsigned long WIFI_CONNECT_POLL_MS = 250;
 // ============= Device =============
 constexpr const char *FIRMWARE_DEVICE = "waveshare";
 constexpr const char *DEVICE_ID = "waveshare-amoled18-live";
-constexpr int FIRMWARE_VERSION = 15;
+constexpr int FIRMWARE_VERSION = 17;
 
 // ============= Audio =============
 constexpr int MIC_SAMPLE_RATE = 16000;  // 16 kHz input (Gemini Live API)
@@ -139,8 +139,10 @@ constexpr unsigned long IDLE_DIM_MS = 60 * 1000;
 constexpr unsigned long IDLE_SCREEN_OFF_MS = 2 * 60 * 1000;
 constexpr unsigned long IDLE_LIGHT_SLEEP_MS = 5 * 60 * 1000;
 constexpr unsigned long IDLE_POWER_OFF_MS = 10 * 60 * 1000;
+constexpr unsigned long BOOT_POWER_OFF_GUARD_MS = IDLE_POWER_OFF_MS;
 constexpr unsigned long LIGHT_SLEEP_WAKE_INTERVAL_MS = 250;
-constexpr bool IDLE_POWER_OFF_WHILE_USB_CONNECTED = false;
+constexpr unsigned long POWER_SOURCE_POLL_MS = 250;
+constexpr uint8_t POWER_SOURCE_CONFIRM_SAMPLES = 3;
 constexpr bool IDLE_DEEP_SLEEP_ENABLED = false;
 constexpr uint32_t IDLE_FULL_POWER_OFF_SEC = 0;
 constexpr uint32_t IDLE_DEEP_SLEEP_SHUTDOWN_SEC = 0;

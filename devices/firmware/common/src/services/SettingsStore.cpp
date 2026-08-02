@@ -8,6 +8,7 @@ void SettingsStore::init() {
   _chatId = "";
   _useExternalSpeaker = false;
   _bleKeyboardEnabled = false;
+  _theme = ThemeId::Nerv;
   _externalSpeakerGain = kDefaultExternalGain;
   _voice = kDefaultVoice;
   _serverEndpointIndex = 0;
@@ -27,6 +28,10 @@ void SettingsStore::init() {
   _chatId = _prefs.getString(kChatIdKey, "");
   _useExternalSpeaker = _prefs.getBool(kExternalSpeakerKey, false);
   _bleKeyboardEnabled = _prefs.getBool(kBleKeyboardKey, false);
+  _theme = _prefs.getUChar(kThemeKey, static_cast<uint8_t>(ThemeId::Nerv)) ==
+                   static_cast<uint8_t>(ThemeId::Plain)
+               ? ThemeId::Plain
+               : ThemeId::Nerv;
   _externalSpeakerGain = constrain(
       static_cast<int>(_prefs.getUChar(kExternalGainKey, kDefaultExternalGain)),
       kMinExternalGain, kMaxExternalGain);
@@ -47,11 +52,13 @@ void SettingsStore::init() {
   }
 
   Serial.printf("[Settings] Loaded brightness=%d volume=%d chat=%s "
-                "ext_spk=%d gain=%d voice=%s server=%d pending_fw=%d:%d\n",
+                "ext_spk=%d gain=%d voice=%s server=%d theme=%s "
+                "pending_fw=%d:%d\n",
                 _brightness, _volume,
                 _chatId.isEmpty() ? "(none)" : _chatId.c_str(),
                 _useExternalSpeaker ? 1 : 0, _externalSpeakerGain,
                 _voice.c_str(), _serverEndpointIndex,
+                themeStyle(_theme).name,
                 _pendingFirmwareUpdate ? 1 : 0, _pendingFirmwareVersion);
 }
 
@@ -94,6 +101,13 @@ void SettingsStore::setBleKeyboardEnabled(bool enabled) {
   _bleKeyboardEnabled = enabled;
   if (_ready) {
     _prefs.putBool(kBleKeyboardKey, _bleKeyboardEnabled);
+  }
+}
+
+void SettingsStore::setTheme(ThemeId theme) {
+  _theme = theme;
+  if (_ready) {
+    _prefs.putUChar(kThemeKey, static_cast<uint8_t>(_theme));
   }
 }
 
@@ -153,6 +167,7 @@ void SettingsStore::reset() {
   _chatId = "";
   _useExternalSpeaker = false;
   _bleKeyboardEnabled = false;
+  _theme = ThemeId::Nerv;
   _externalSpeakerGain = kDefaultExternalGain;
   _voice = kDefaultVoice;
   _serverEndpointIndex = 0;

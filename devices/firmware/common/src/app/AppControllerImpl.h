@@ -71,6 +71,7 @@ void AppController::setup() {
 
   _powerManager.setSavedBrightness(_settings.brightness());
   configureCallbacks();
+  _powerManager.begin();
 
   if (Board::capabilities().bleKeyboard &&
       _settings.bleKeyboardEnabled()) {
@@ -1057,6 +1058,14 @@ void AppController::selectCurrentMenuItem() {
     }
     {
       int index = 3;
+      if (Board::capabilities().themeUi) {
+        if (_menuSelection == index) {
+          _settings.setTheme(nextTheme(_settings.theme()));
+          _screenDirty = true;
+          return;
+        }
+        index++;
+      }
       if (Board::capabilities().bleKeyboard) {
         if (_menuSelection == index) {
           openMenu(MenuState::BleKeyboard);
@@ -1146,7 +1155,8 @@ int AppController::menuItemCount() const {
   case MenuState::Home:
     return 4;
   case MenuState::Device:
-    return 4 + (Board::capabilities().bleKeyboard ? 1 : 0) +
+    return 4 + (Board::capabilities().themeUi ? 1 : 0) +
+           (Board::capabilities().bleKeyboard ? 1 : 0) +
            (Board::capabilities().externalSpeakerSwitch ? 1 : 0);
   case MenuState::BleKeyboard:
     return 6;
@@ -1206,6 +1216,12 @@ String AppController::menuItemLabel(int index) const {
     }
     {
       int itemIndex = 3;
+      if (Board::capabilities().themeUi) {
+        if (index == itemIndex) {
+          return "Theme: " + String(themeStyle(_settings.theme()).name);
+        }
+        itemIndex++;
+      }
       if (Board::capabilities().bleKeyboard) {
         if (index == itemIndex) {
           return "BLE keyboard";
@@ -1973,6 +1989,29 @@ void AppController::renderIfNeeded() {
 DisplayState AppController::buildDisplayState() const {
   DisplayState state;
   state.appState = _appState;
+  state.theme = Board::capabilities().themeUi ? _settings.theme()
+                                               : ThemeId::Plain;
+  switch (_appState) {
+  case AppState::Connecting:
+  case AppState::Recording:
+  case AppState::Thinking:
+  case AppState::Playing:
+    state.severity = UiSeverity::Info;
+    break;
+  case AppState::ConfirmReset:
+  case AppState::Alarm:
+    state.severity = UiSeverity::Warning;
+    break;
+  case AppState::Error:
+    state.severity = UiSeverity::Error;
+    break;
+  case AppState::Ready:
+  default:
+    state.severity = _bleKeyboardMode && _bleKeyboard.connected()
+                         ? UiSeverity::Success
+                         : UiSeverity::Normal;
+    break;
+  }
 
   if (_appState == AppState::Alarm) {
     state.alarmActive = true;

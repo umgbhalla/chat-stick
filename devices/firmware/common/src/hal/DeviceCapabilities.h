@@ -28,6 +28,9 @@ struct DeviceCapabilities {
   /// Whether the device exposes the opt-in BLE transcript keyboard mode.
   bool bleKeyboard = false;
 
+  /// Whether this board exposes selectable visual themes.
+  bool themeUi = false;
+
   /// Whether boot log display is supported on this board.
   bool bootDisplay = false;
 

@@ -62,6 +62,9 @@ public:
   /// Construct a manager with configured default timeout values.
   PowerManager();
 
+  /// Establish a valid post-board-initialization activity baseline.
+  void begin();
+
   /// Advance idle-state transitions based on elapsed inactivity.
   void update();
 
@@ -152,11 +155,31 @@ private:
   /// Timestamp of the most recent registered activity.
   unsigned long _lastActivityMs;
 
+  /// Timestamp used to prevent stale boot time from triggering power-off.
+  unsigned long _bootStartedMs = 0;
+
+  /// Whether begin() established runtime timestamps.
+  bool _begun = false;
+
   /// Brightness restored when leaving dim/off states.
   int _savedBrightness;
 
   /// Current normalized idle timeout thresholds.
   PowerTimeouts _timeouts;
+
+  /// Last debounced external-power state; unknown defaults to always-on.
+  bool _externalPowerConnected = true;
+
+  /// Whether a stable power-source sample has been established.
+  bool _powerSourceKnown = false;
+
+  /// Current raw power-source candidate and its matching sample count.
+  bool _powerSourceCandidate = true;
+  uint8_t _powerSourceCandidateSamples = 0;
+
+  /// Power-source polling cadence state.
+  unsigned long _lastPowerSourcePollMs = 0;
+  bool _powerSourcePollStarted = false;
 
   /// Callback used to apply display brightness changes.
   std::function<void(int)> _brightnessCallback;
@@ -173,8 +196,8 @@ private:
   /// Optional mirrored log sink.
   LogCallback _logCallback;
 
-  /// Whether idle power-off is allowed in the current power-source state.
-  bool canIdlePowerOff() const;
+  /// Poll and debounce the board's external-power indication.
+  void updatePowerSource(unsigned long now);
 
   /// Apply a CPU frequency change through the registered callback.
   void applyCpuFrequency(int mhz);

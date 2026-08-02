@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include "state/Theme.h"
 
 /**
  * @brief Persistent user and device settings stored in Preferences.
@@ -25,6 +26,9 @@ public:
 
   /// Whether the BLE keyboard service should reconnect after reboot.
   bool bleKeyboardEnabled() const { return _bleKeyboardEnabled; }
+
+  /// Active visual theme.
+  ThemeId theme() const { return _theme; }
 
   /// Current external speaker gain.
   int externalSpeakerGain() const { return _externalSpeakerGain; }
@@ -75,6 +79,9 @@ public:
 
   /// Persist whether the BLE keyboard service should run after reboot.
   void setBleKeyboardEnabled(bool enabled);
+
+  /// Set and persist the active visual theme.
+  void setTheme(ThemeId theme);
 
   /**
    * @brief Set and persist external speaker gain.
@@ -138,6 +145,9 @@ private:
   /// Cached BLE keyboard service flag; transcript keyboard mode remains opt-in.
   bool _bleKeyboardEnabled = false;
 
+  /// Cached visual theme.
+  ThemeId _theme = ThemeId::Nerv;
+
   /// Cached external speaker gain.
   int _externalSpeakerGain = kDefaultExternalGain;
 
@@ -176,6 +186,9 @@ private:
 
   /// Preferences key for the BLE keyboard service toggle.
   static constexpr const char *kBleKeyboardKey = "ble_keyboard";
+
+  /// Preferences key for the visual theme.
+  static constexpr const char *kThemeKey = "theme";
 
   /// Preferences key for external speaker gain.
   static constexpr const char *kExternalGainKey = "ext_gain";

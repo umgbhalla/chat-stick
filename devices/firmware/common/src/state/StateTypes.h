@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Theme.h"
 #include <Arduino.h>
 
 /**
@@ -40,6 +41,12 @@ constexpr int MAX_MENU_VISIBLE_ITEMS = 4;
 struct DisplayState {
   /// Current top-level application state.
   AppState appState = AppState::Connecting;
+
+  /// Active visual theme selected by the user.
+  ThemeId theme = ThemeId::Plain;
+
+  /// Semantic emphasis used by renderers to select an accessible color.
+  UiSeverity severity = UiSeverity::Normal;
 
   /// Left-aligned header text.
   String headerLeft;

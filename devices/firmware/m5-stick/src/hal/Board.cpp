@@ -20,6 +20,8 @@ const DeviceCapabilities kCapabilities = {.externalSpeakerSwitch = true,
                                           .batteryVoltage = true,
                                           .usbPowerStatus = true,
                                           .endpointPreference = false,
+                                          .bleKeyboard = false,
+                                          .themeUi = false,
                                           .bootDisplay = false,
                                           .debugDisplay = false};
 

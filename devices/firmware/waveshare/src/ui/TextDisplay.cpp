@@ -9,10 +9,8 @@
 #include <string.h>
 
 namespace {
-// RGB565 colors used by the minimal monochrome UI.
+// Safe startup color before a theme-backed frame exists.
 constexpr uint16_t COLOR_BLACK = 0x0000;
-constexpr uint16_t COLOR_WHITE = 0xFFFF;
-constexpr uint16_t COLOR_GRAY = 0x7BEF;
 
 constexpr size_t kFramebufferBytes =
     static_cast<size_t>(SCREEN_WIDTH_PX) * SCREEN_HEIGHT_PX * sizeof(uint16_t);
@@ -68,12 +66,14 @@ void TextDisplay::setBrightness(uint8_t brightness) {
 }
 
 void TextDisplay::render(const DisplayState &state) {
+  const ThemeStyle &theme = themeStyle(state.theme);
   // Rendering is full-scene into the backing buffer every time. flushFrame()
   // decides whether to push the full buffer or just the changed rectangle.
-  clearFrame(COLOR_BLACK);
+  clearFrame(theme.palette.background);
 
   if (state.alarmActive) {
-    drawAlarm(state);
+    drawAlarm(state, theme);
+    drawThemeChrome(theme, false);
     flushFrame();
     return;
   }
@@ -85,9 +85,10 @@ void TextDisplay::render(const DisplayState &state) {
 
   if (state.showMenu) {
     if (hasHeader) {
-      drawEdgeLine(0, state.headerLeft, state.headerRight, COLOR_GRAY);
+      drawEdgeLine(0, state.headerLeft, state.headerRight,
+                   theme.palette.muted);
     }
-    drawMenu(state);
+    drawMenu(state, theme);
   } else {
     // Body text is wrapped before pagination. If an image is present it owns
     // page 0, and text pages are shifted by one.
@@ -101,10 +102,13 @@ void TextDisplay::render(const DisplayState &state) {
     const int pageCount = max(1, totalPages);
     const int safePageIndex =
         constrain(state.pageIndex, 0, max(0, pageCount - 1));
-    const uint16_t bodyColor = state.bodyDim ? COLOR_GRAY : COLOR_WHITE;
+    const uint16_t bodyColor = state.bodyDim
+                                   ? theme.palette.muted
+                                   : themeColorForSeverity(theme,
+                                                           state.severity);
 
     if (imagePage && safePageIndex == 0) {
-      drawStoredImage();
+      drawStoredImage(theme.palette.primary);
     } else {
       // Streamed text fades in: the newest characters are drawn dim and step up
       // to the body color as more arrive behind them. Ages are counted in
@@ -140,14 +144,17 @@ void TextDisplay::render(const DisplayState &state) {
     }
 
     if (pageCount > 1 && !hasFooterText) {
-      drawPageIndicator(safePageIndex, pageCount);
+      drawPageIndicator(safePageIndex, pageCount, theme);
     }
   }
 
   if (hasFooterText) {
     drawText(kInsetX, kFooterY,
-             mergeEdgeText(state.footerLeft, state.footerRight), COLOR_GRAY);
+             mergeEdgeText(state.footerLeft, state.footerRight),
+             theme.palette.muted);
   }
+
+  drawThemeChrome(theme, hasFooterText);
 
   flushFrame();
 }
@@ -476,7 +483,7 @@ int TextDisplay::textPixelWidth(const String &text) const {
   return fitLine(text).length() * kCellW;
 }
 
-void TextDisplay::drawStoredImage() const {
+void TextDisplay::drawStoredImage(uint16_t color) const {
   if (!_imageBuffer) {
     return;
   }
@@ -495,13 +502,14 @@ void TextDisplay::drawStoredImage() const {
       const uint8_t byte = _imageBuffer[bit >> 3];
       const bool on = (byte >> (7 - (bit & 7))) & 1;
       if (on) {
-        putPixel(offsetX + x, offsetY + y, COLOR_WHITE);
+        putPixel(offsetX + x, offsetY + y, color);
       }
     }
   }
 }
 
-void TextDisplay::drawAlarm(const DisplayState &state) const {
+void TextDisplay::drawAlarm(const DisplayState &state,
+                            const ThemeStyle &theme) const {
   const String title =
       fitLine(state.alarmTitle.isEmpty() ? String("ALARM") : state.alarmTitle);
   const String detail = fitLine(state.alarmDetail);
@@ -513,19 +521,19 @@ void TextDisplay::drawAlarm(const DisplayState &state) const {
 
   for (int i = 0; i < static_cast<int>(title.length()); i++) {
     drawText(titleX + i * kCellW * titleScale, titleY,
-             String(title[i]), COLOR_WHITE, 1);
+             String(title[i]), theme.palette.warning, 1);
     drawText(titleX + i * kCellW * titleScale + kCellW, titleY,
-             String(title[i]), COLOR_WHITE, 1);
+             String(title[i]), theme.palette.warning, 1);
     drawText(titleX + i * kCellW * titleScale, titleY + kCellH / 2,
-             String(title[i]), COLOR_WHITE, 1);
+             String(title[i]), theme.palette.warning, 1);
     drawText(titleX + i * kCellW * titleScale + kCellW, titleY + kCellH / 2,
-             String(title[i]), COLOR_WHITE, 1);
+             String(title[i]), theme.palette.warning, 1);
   }
 
   if (!detail.isEmpty()) {
     const int detailW = textPixelWidth(detail);
     drawText(max(kInsetX, (SCREEN_WIDTH_PX - detailW) / 2),
-             titleY + kCellH * 2, detail, COLOR_GRAY);
+             titleY + kCellH * 2, detail, theme.palette.muted);
   }
 }
 
@@ -750,7 +758,8 @@ void TextDisplay::drawEdgeLine(int row, const String &left, const String &right,
   }
 }
 
-void TextDisplay::drawPageIndicator(int pageIndex, int pageCount) const {
+void TextDisplay::drawPageIndicator(int pageIndex, int pageCount,
+                                    const ThemeStyle &theme) const {
   if (pageCount <= 1) {
     return;
   }
@@ -766,26 +775,43 @@ void TextDisplay::drawPageIndicator(int pageIndex, int pageCount) const {
     const int left = startX + i * kDotSpacing;
     const int radius = size / 2;
     fillCircle(left + radius, kDotY + radius, radius,
-               isActive ? COLOR_WHITE : COLOR_GRAY);
+               isActive ? theme.palette.primary : theme.palette.muted);
   }
 }
 
-void TextDisplay::drawMenu(const DisplayState &state) const {
+void TextDisplay::drawMenu(const DisplayState &state,
+                           const ThemeStyle &theme) const {
   const int startRow = max(0, kChatRows - state.menuItemCount);
   for (int i = 0; i < state.menuItemCount; i++) {
     const int row = startRow + i;
     const bool selected = i == state.menuSelectedIndex;
     const String prefix = selected ? "> " : "  ";
     drawLine(row, prefix + state.menuItems[i],
-             selected ? COLOR_WHITE : COLOR_GRAY);
+             selected ? theme.palette.primary : theme.palette.muted);
   }
 
   const int glyphX = SCREEN_WIDTH_PX - kInsetX - kCellW;
   if (state.menuHasMoreAbove) {
     const int row = max(1, startRow - 1);
-    drawText(glyphX, kInsetY + row * kCellH, "v", COLOR_GRAY, 1);
+    drawText(glyphX, kInsetY + row * kCellH, "v", theme.palette.muted, 1);
   }
   if (state.menuHasMoreBelow) {
-    drawText(glyphX, kInsetY + (kChatRows - 1) * kCellH, "v", COLOR_GRAY, 1);
+    drawText(glyphX, kInsetY + (kChatRows - 1) * kCellH, "v",
+             theme.palette.muted, 1);
+  }
+}
+
+void TextDisplay::drawThemeChrome(const ThemeStyle &theme,
+                                  bool hasFooter) const {
+  if (!theme.decorated) {
+    return;
+  }
+
+  drawText(kInsetX, 0, theme.name, theme.palette.secondary, 4);
+  fillRect(4, kInsetY, 3, SCREEN_HEIGHT_PX - kInsetY - kCellH,
+           theme.palette.secondary);
+  fillRect(kInsetX, kInsetY - 5, kContentW, 2, theme.palette.secondary);
+  if (hasFooter) {
+    fillRect(kInsetX, kFooterY - 5, kContentW, 1, theme.palette.muted);
   }
 }

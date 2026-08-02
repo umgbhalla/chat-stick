@@ -198,14 +198,18 @@ private:
                     uint16_t color) const;
 
   /// Draw the page indicator dots.
-  void drawPageIndicator(int pageIndex, int pageCount) const;
+  void drawPageIndicator(int pageIndex, int pageCount,
+                         const ThemeStyle &theme) const;
 
   /// Draw the menu overlay.
-  void drawMenu(const DisplayState &state) const;
+  void drawMenu(const DisplayState &state, const ThemeStyle &theme) const;
 
   /// Draw the currently stored body image.
-  void drawStoredImage() const;
+  void drawStoredImage(uint16_t color) const;
 
   /// Draw the timer alarm screen.
-  void drawAlarm(const DisplayState &state) const;
+  void drawAlarm(const DisplayState &state, const ThemeStyle &theme) const;
+
+  /// Draw board-specific portrait chrome for decorated themes.
+  void drawThemeChrome(const ThemeStyle &theme, bool hasFooter) const;
 };

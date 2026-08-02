@@ -130,7 +130,7 @@ echo "Publishing $DEVICE firmware v$VERSION"
 echo
 
 echo "[2/3] Building firmware..."
-(cd "$FIRMWARE_DIR" && "$PIO_BIN" run)
+(cd "$FIRMWARE_DIR" && "$PIO_BIN" run -e "$PIO_ENV")
 
 if [[ ! -f "$FIRMWARE_BIN" ]]; then
   echo "Error: $FIRMWARE_BIN not found after build" >&2

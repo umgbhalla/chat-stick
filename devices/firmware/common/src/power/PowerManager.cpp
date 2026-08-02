@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "hal/BoardPower.h"
+#include "power/PowerPolicy.h"
 #include <stdarg.h>
 
 const char *powerStateName(PowerState state) {
@@ -24,36 +25,70 @@ const char *powerStateName(PowerState state) {
 }
 
 PowerManager::PowerManager()
-    : _state(PowerState::Active), _lastActivityMs(millis()),
+    : _state(PowerState::Active), _lastActivityMs(0),
       _savedBrightness(DEFAULT_BRIGHTNESS),
       _timeouts({IDLE_DIM_MS, IDLE_SCREEN_OFF_MS, IDLE_LIGHT_SLEEP_MS,
                  IDLE_POWER_OFF_MS}) {}
 
+void PowerManager::begin() {
+  const unsigned long now = millis();
+  _state = PowerState::Active;
+  _bootStartedMs = now;
+  _lastActivityMs = now;
+  _begun = true;
+  _externalPowerConnected = true;
+  _powerSourceKnown = false;
+  _powerSourceCandidate = true;
+  _powerSourceCandidateSamples = 0;
+  _lastPowerSourcePollMs = now;
+  _powerSourcePollStarted = false;
+}
+
 void PowerManager::update() {
-  if (_state == PowerState::Waking || _state == PowerState::PowerOff) {
+  if (!_begun) {
+    begin();
     return;
   }
 
-  const unsigned long idle = getIdleTime();
+  const unsigned long now = millis();
+  updatePowerSource(now);
+  if (_state == PowerState::Waking || _state == PowerState::PowerOff ||
+      !_powerSourceKnown) {
+    return;
+  }
+
+  const NormalizedPowerTimeouts timeouts = {
+      _timeouts.dimMs, _timeouts.screenOffMs, _timeouts.lightSleepMs,
+      _timeouts.powerOffMs};
+  const IdlePolicyTarget policy = selectIdlePolicyTarget(
+      _externalPowerConnected ? PowerSourcePolicy::External
+                              : PowerSourcePolicy::Battery,
+      powerElapsedMs(now, _bootStartedMs), powerElapsedMs(now, _lastActivityMs),
+      timeouts, Board::capabilities().lightSleep, BOOT_POWER_OFF_GUARD_MS);
 
   PowerState target = PowerState::Active;
-  if (idle >= _timeouts.powerOffMs && canIdlePowerOff()) {
+  if (policy == IdlePolicyTarget::PowerOff) {
     target = PowerState::PowerOff;
-  } else if (Board::capabilities().lightSleep &&
-             idle >= _timeouts.lightSleepMs) {
+  } else if (policy == IdlePolicyTarget::LightSleep) {
     target = PowerState::LightSleep;
-  } else if (idle >= _timeouts.screenOffMs) {
+  } else if (policy == IdlePolicyTarget::ScreenOff) {
     target = PowerState::ScreenOff;
-  } else if (idle >= _timeouts.dimMs) {
+  } else if (policy == IdlePolicyTarget::Dimmed) {
     target = PowerState::Dimmed;
   }
 
-  if (target > _state) {
+  if (target == PowerState::Active && _state != PowerState::Active) {
+    restoreActive();
+  } else if (target > _state) {
     transitionTo(target);
   }
 }
 
 void PowerManager::registerActivity() {
+  if (!_begun) {
+    begin();
+    return;
+  }
   _lastActivityMs = millis();
 
   if (isInterruptible()) {
@@ -62,14 +97,11 @@ void PowerManager::registerActivity() {
 }
 
 void PowerManager::setTimeouts(const PowerTimeouts &timeouts) {
-  _timeouts.dimMs = max(1000UL, timeouts.dimMs);
-  _timeouts.screenOffMs = max(_timeouts.dimMs + 1000UL, timeouts.screenOffMs);
-  _timeouts.lightSleepMs =
-      max(_timeouts.screenOffMs + 1000UL, timeouts.lightSleepMs);
-  const unsigned long powerOffFloor =
-      Board::capabilities().lightSleep ? _timeouts.lightSleepMs
-                                       : _timeouts.screenOffMs;
-  _timeouts.powerOffMs = max(powerOffFloor + 1000UL, timeouts.powerOffMs);
+  const NormalizedPowerTimeouts normalized = normalizePowerTimeouts(
+      timeouts.dimMs, timeouts.screenOffMs, timeouts.lightSleepMs,
+      timeouts.powerOffMs);
+  _timeouts = {normalized.dimMs, normalized.screenOffMs,
+               normalized.lightSleepMs, normalized.powerOffMs};
   logServer("updated timeouts dim=%lu screen=%lu sleep=%lu off=%lu",
             _timeouts.dimMs, _timeouts.screenOffMs, _timeouts.lightSleepMs,
             _timeouts.powerOffMs);
@@ -87,6 +119,7 @@ void PowerManager::beginWaking() {
   logClient("%s -> Waking", powerStateName(previous));
 
   applyCpuFrequency(CPU_ACTIVE_MHZ);
+  Board::setAudioAmpEnabled(true);
 
   if (_brightnessCallback) {
     _brightnessCallback(_savedBrightness);
@@ -101,6 +134,7 @@ void PowerManager::finishWaking() {
   _state = PowerState::Active;
   _lastActivityMs = millis();
   applyCpuFrequency(CPU_ACTIVE_MHZ);
+  Board::setAudioAmpEnabled(true);
   logClient("Waking -> Active");
 }
 
@@ -112,6 +146,7 @@ void PowerManager::restoreActive() {
   logClient("%s -> Active", powerStateName(_state));
   _state = PowerState::Active;
   applyCpuFrequency(CPU_ACTIVE_MHZ);
+  Board::setAudioAmpEnabled(true);
 
   if (_brightnessCallback) {
     _brightnessCallback(_savedBrightness);
@@ -122,14 +157,42 @@ unsigned long PowerManager::getIdleTime() const {
   return millis() - _lastActivityMs;
 }
 
-bool PowerManager::canIdlePowerOff() const {
-  if (IDLE_POWER_OFF_WHILE_USB_CONNECTED) {
-    return true;
-  }
+void PowerManager::updatePowerSource(unsigned long now) {
   if (!Board::capabilities().usbPowerStatus) {
-    return true;
+    _powerSourceKnown = true;
+    _externalPowerConnected = true;
+    return;
   }
-  return !Board::usbConnected();
+
+  if (_powerSourcePollStarted &&
+      now - _lastPowerSourcePollMs < POWER_SOURCE_POLL_MS) {
+    return;
+  }
+  _powerSourcePollStarted = true;
+  _lastPowerSourcePollMs = now;
+
+  const bool sample = Board::usbConnected();
+  if (_powerSourceCandidateSamples == 0 || sample != _powerSourceCandidate) {
+    _powerSourceCandidate = sample;
+    _powerSourceCandidateSamples = 1;
+    return;
+  }
+  if (!powerSourceDebounced(_powerSourceCandidateSamples,
+                            POWER_SOURCE_CONFIRM_SAMPLES)) {
+    ++_powerSourceCandidateSamples;
+  }
+  if (!powerSourceDebounced(_powerSourceCandidateSamples,
+                            POWER_SOURCE_CONFIRM_SAMPLES) ||
+      (_powerSourceKnown && _externalPowerConnected == sample)) {
+    return;
+  }
+
+  const bool changed = _powerSourceKnown;
+  _powerSourceKnown = true;
+  _externalPowerConnected = sample;
+  registerActivity();
+  logClient("power source %s%s", sample ? "USB" : "battery",
+            changed ? " (changed)" : "");
 }
 
 void PowerManager::applyCpuFrequency(int mhz) {
@@ -151,6 +214,7 @@ void PowerManager::transitionTo(PowerState newState) {
   switch (newState) {
   case PowerState::Active:
     applyCpuFrequency(CPU_ACTIVE_MHZ);
+    Board::setAudioAmpEnabled(true);
     if (_brightnessCallback) {
       _brightnessCallback(_savedBrightness);
     }
@@ -221,8 +285,18 @@ void PowerManager::enterLightSleep() {
       return;
     }
 
+    updatePowerSource(millis());
+    if (_powerSourceKnown && _externalPowerConnected) {
+      logClient("light sleep wake: external power");
+      if (_wifiCallback) {
+        _wifiCallback(true);
+      }
+      restoreActive();
+      return;
+    }
+
     if (reason == LightSleepWakeReason::Timer &&
-        getIdleTime() >= _timeouts.powerOffMs && canIdlePowerOff()) {
+        getIdleTime() >= _timeouts.powerOffMs && !_externalPowerConnected) {
       transitionTo(PowerState::PowerOff);
       return;
     }
