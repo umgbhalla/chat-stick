@@ -15,6 +15,7 @@ interface Env {
 	OPENROUTER_TRANSCRIPTION_MODEL?: string
 	OPENROUTER_VOICE?: string
 	DB: D1Database
+	AUDIO_STORAGE: R2Bucket
 }
 
 type StoredMessage = { role?: string; content?: unknown }
@@ -139,6 +140,7 @@ const FILE_TOOLS = new Set([
 ])
 
 export class LiveSession {
+	private state: DurableObjectState
 	private env: Env
 	private deviceWs: WebSocket | null = null
 	private deviceId = DEVICE_ID_FALLBACK
@@ -155,7 +157,8 @@ export class LiveSession {
 		{ resolve: (value: unknown) => void; timer: ReturnType<typeof setTimeout> }
 	>()
 
-	constructor(_state: DurableObjectState, env: Env) {
+	constructor(state: DurableObjectState, env: Env) {
+		this.state = state
 		this.env = env
 	}
 
@@ -206,9 +209,15 @@ export class LiveSession {
 				this.send({ type: 'ignore_audio', reason: 'too_short', bytes: this.audioBytes })
 				return
 			}
-			const wav16k = pcm16ToWav(concatBuffers(this.audioChunks, this.audioBytes))
+			const pcmBytes = this.audioBytes
+			const wav16k = pcm16ToWav(concatBuffers(this.audioChunks, pcmBytes))
 			this.audioChunks = []
 			this.audioBytes = 0
+			this.state.waitUntil(
+				this.storeAudioCapture(wav16k, pcmBytes, transcriptOnly).catch((error) =>
+					console.error('[AudioStorage] upload failed', error)
+				)
+			)
 			await this.runTurn({ audio: bufferToBase64(wav16k) }, transcriptOnly)
 			return
 		}
@@ -225,6 +234,29 @@ export class LiveSession {
 				waiter.resolve(message.result)
 			}
 		}
+	}
+
+	private async storeAudioCapture(
+		wav16k: ArrayBuffer,
+		pcmBytes: number,
+		transcriptOnly: boolean,
+	) {
+		const recordedAt = new Date()
+		const datePath = recordedAt.toISOString().slice(0, 10).replaceAll('-', '/')
+		const safeDeviceId = this.deviceId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 96)
+		const key = `raw-audio/${safeDeviceId}/${datePath}/${recordedAt.getTime()}-${crypto.randomUUID()}.wav`
+		await this.env.AUDIO_STORAGE.put(key, wav16k, {
+			httpMetadata: { contentType: 'audio/wav' },
+			customMetadata: {
+				device_id: this.deviceId.slice(0, 256),
+				chat_id: this.chatId.slice(0, 256),
+				mode: transcriptOnly ? 'dictation' : 'chat',
+				recorded_at: recordedAt.toISOString(),
+				source_format: 'pcm_s16le_16000hz_mono',
+				pcm_bytes: String(pcmBytes),
+			},
+		})
+		console.log(`[AudioStorage] stored ${key} (${pcmBytes} PCM bytes)`)
 	}
 
 	private async runTurn(input: { text?: string; audio?: string }, transcriptOnly = false) {

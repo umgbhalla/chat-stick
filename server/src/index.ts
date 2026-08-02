@@ -10,12 +10,14 @@ export interface Env {
 	OPENROUTER_MODEL?: string
 	OPENROUTER_TRANSCRIPTION_MODEL?: string
 	OPENROUTER_VOICE?: string
+	AI?: Ai
 	VECTORIZE?: VectorizeIndex
 	DB: D1Database
 	HISTORY_API_TOKEN: string
 	ADMIN_API_TOKEN?: string
 	DEVICE_AUTH_TOKEN?: string
 	STORAGE?: R2Bucket
+	AUDIO_STORAGE: R2Bucket
 }
 
 const LEGACY_FIRMWARE_PREFIX = 'chat-stick/firmware/'
