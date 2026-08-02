@@ -168,6 +168,15 @@ private:
   /// Whether the active turn should return transcription without an AI reply.
   bool _dictationOnlyTurn = false;
 
+  /// Whether push-to-talk should type a transcript instead of invoking chat.
+  bool _bleKeyboardMode = false;
+
+  /// Most recent completed keyboard dictation, retained for review/resend.
+  String _lastDictationText;
+
+  /// Whether the chat body is showing the retained keyboard dictation.
+  bool _showLastDictation = false;
+
   /// Whether the startup checklist should be shown in Connecting state.
   bool _startupChecklistVisible = true;
 
@@ -452,6 +461,9 @@ private:
 
   /// Poll and dispatch button events.
   void handleButtons();
+
+  /// Dispatch completed touch gestures for the keyboard transcript view.
+  void handleTouch();
 
   /// Handle buttons while a timer alarm is active.
   bool handleAlarmButtons();

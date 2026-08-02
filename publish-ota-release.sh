@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the current firmware and publish it to the deployment's private R2 bucket.
+# Build the current firmware and publish it through the authenticated Worker endpoint.
 # Devices on an older version will pick this up on next boot.
 #
 # Releasing a new version:
@@ -138,8 +138,6 @@ if [[ ! -f "$FIRMWARE_BIN" ]]; then
 fi
 
 SIZE=$(wc -c < "$FIRMWARE_BIN" | tr -d ' ')
-BUCKET="${OTA_BUCKET:-chat-stick-umang-assets}"
-KEY="chat-stick/firmware/$DEVICE/firmware-v$VERSION.bin"
 
 echo
 if [[ -n "${CLOUDFLARE_ENV_FILE:-}" ]]; then
@@ -148,11 +146,26 @@ if [[ -n "${CLOUDFLARE_ENV_FILE:-}" ]]; then
   set +a
 fi
 
-echo "[3/3] Uploading $SIZE bytes to R2: $BUCKET/$KEY"
-(cd server && npx wrangler r2 object put "$BUCKET/$KEY" \
-  --file="../$FIRMWARE_BIN" \
-  --content-type="application/octet-stream" \
-  --remote)
+ADMIN_TOKEN="${ADMIN_API_TOKEN:-}"
+if [[ -z "$ADMIN_TOKEN" && -f server/.dev.vars ]]; then
+  ADMIN_TOKEN=$(set -a; source server/.dev.vars; printf '%s' "${ADMIN_API_TOKEN:-${HISTORY_API_TOKEN:-}}")
+fi
+if [[ -z "$ADMIN_TOKEN" ]]; then
+  echo "Error: ADMIN_API_TOKEN is required to publish firmware." >&2
+  exit 1
+fi
+
+ORIGIN="${CHECK_URL%%/firmware/check*}"
+echo "[3/3] Uploading $SIZE bytes through the Worker"
+UPLOAD_RESPONSE=$(curl -fsS -X PUT \
+  -H "X-Admin-Token: $ADMIN_TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary "@$FIRMWARE_BIN" \
+  "$ORIGIN/admin/firmware?device=$DEVICE&version=$VERSION")
+printf '%s' "$UPLOAD_RESPONSE" | grep -q '"ok":true' || {
+  echo "Error: firmware upload was not acknowledged." >&2
+  exit 1
+}
 
 echo
 echo "Published $DEVICE firmware v$VERSION ($SIZE bytes)"

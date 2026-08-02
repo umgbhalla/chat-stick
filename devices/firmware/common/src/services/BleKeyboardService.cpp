@@ -2,13 +2,18 @@
 
 #include "diag/Log.h"
 #include <BLEAdvertising.h>
-#include <BLECharacteristic.h>
 #include <BLEDevice.h>
 #include <BLEHIDDevice.h>
 #include <esp_system.h>
+#if defined(CONFIG_NIMBLE_ENABLED)
+#include <services/gatt/ble_svc_gatt.h>
+#endif
 
 namespace {
 constexpr uint8_t kShift = 0x80;
+#if defined(CONFIG_NIMBLE_ENABLED)
+constexpr uint16_t kNimbleSubNotify = 0x0001; // NIMBLE_SUB_NOTIFY
+#endif
 
 // US keyboard HID usages for printable ASCII 32..126. The high bit means Shift.
 constexpr uint8_t kAsciiToHid[] = {
@@ -67,11 +72,29 @@ constexpr uint8_t kKeyboardReportMap[] = {
     0xc0,             // End Collection
 };
 
-struct KeyboardReport {
-  uint8_t modifiers;
-  uint8_t reserved;
-  uint8_t keys[6];
-} __attribute__((packed));
+const char *notifyStatusName(BLECharacteristicCallbacks::Status status) {
+  switch (status) {
+  case BLECharacteristicCallbacks::SUCCESS_INDICATE:
+    return "SUCCESS_INDICATE";
+  case BLECharacteristicCallbacks::SUCCESS_NOTIFY:
+    return "SUCCESS_NOTIFY";
+  case BLECharacteristicCallbacks::ERROR_INDICATE_DISABLED:
+    return "ERROR_INDICATE_DISABLED";
+  case BLECharacteristicCallbacks::ERROR_NOTIFY_DISABLED:
+    return "ERROR_NOTIFY_DISABLED";
+  case BLECharacteristicCallbacks::ERROR_GATT:
+    return "ERROR_GATT";
+  case BLECharacteristicCallbacks::ERROR_NO_CLIENT:
+    return "ERROR_NO_CLIENT";
+  case BLECharacteristicCallbacks::ERROR_NO_SUBSCRIBER:
+    return "ERROR_NO_SUBSCRIBER";
+  case BLECharacteristicCallbacks::ERROR_INDICATE_TIMEOUT:
+    return "ERROR_INDICATE_TIMEOUT";
+  case BLECharacteristicCallbacks::ERROR_INDICATE_FAILURE:
+    return "ERROR_INDICATE_FAILURE";
+  }
+  return "UNKNOWN";
+}
 } // namespace
 
 bool BleKeyboardService::enable() {
@@ -89,8 +112,8 @@ bool BleKeyboardService::enable() {
   _enabled = true;
   BLEDevice::startAdvertising();
   markStateChanged();
-  Log::client("BLE", "keyboard advertising name=%s pin=%06lu", kDeviceName,
-              static_cast<unsigned long>(_pairingCode));
+  Log::client("BLE", "keyboard advertising name=%s pairing=just-works",
+              kDeviceName);
   return true;
 }
 
@@ -101,11 +124,16 @@ void BleKeyboardService::disable() {
 
   _enabled = false;
   BLEDevice::stopAdvertising();
-  if (_connected && _server) {
+  if (_linkConnected && _server) {
     _server->disconnect(_server->getConnId());
   }
-  _connected = false;
+  _linkConnected = false;
+  _encrypted = false;
+  _authenticated = false;
+  _bonded = false;
+  _notifySubscribed = false;
   _pairingFailed = false;
+  _discardPending = false;
   clearPendingText();
   markStateChanged();
   Log::client("BLE", "keyboard stopped");
@@ -117,24 +145,25 @@ bool BleKeyboardService::init() {
     return false;
   }
 
-  _pairingCode = 100000 + (esp_random() % 900000);
   BLESecurity security;
-  security.setCapability(ESP_IO_CAP_OUT);
-  security.setAuthenticationMode(ESP_LE_AUTH_REQ_SC_MITM_BOND);
-  security.setPassKey(true, _pairingCode);
+  security.setCapability(ESP_IO_CAP_NONE);
+  security.setAuthenticationMode(true, false, true);
   BLEDevice::setSecurityCallbacks(this);
 
   _server = BLEDevice::createServer();
   _server->setCallbacks(this);
   _hid = new BLEHIDDevice(_server);
   _hid->manufacturer()->setValue("Chat Stick");
-  _hid->pnp(0x02, 0x303a, 0x1001, 0x0100);
+  _hid->pnp(0x02, 0x3a30, 0x0110, 0x0001);
   _hid->hidInfo(0x00, 0x01);
   _hid->reportMap(const_cast<uint8_t *>(kKeyboardReportMap),
                   sizeof(kKeyboardReportMap));
   _inputReport = _hid->inputReport(1);
+  _inputReport->setCallbacks(this);
   _hid->outputReport(1);
   _hid->setBatteryLevel(100);
+  _hid->bootInput()->setReadProperty(true);
+  _hid->bootOutput();
   _hid->startServices();
 
   BLEAdvertising *advertising = BLEDevice::getAdvertising();
@@ -142,7 +171,7 @@ bool BleKeyboardService::init() {
   advertising->addServiceUUID(_hid->hidService()->getUUID());
   advertising->setScanResponse(true);
   advertising->setMinPreferred(0x06);
-  advertising->setMaxPreferred(0x12);
+  advertising->setMaxPreferred(0x0c);
 
   _pendingText.reserve(kMaxQueuedChars);
   _initialized = true;
@@ -150,7 +179,11 @@ bool BleKeyboardService::init() {
 }
 
 void BleKeyboardService::queueText(const String &text) {
-  if (!_enabled || !_connected || text.isEmpty()) {
+  if (_discardPending) {
+    _discardPending = false;
+    clearPendingText();
+  }
+  if (!_enabled || !connected() || text.isEmpty()) {
     return;
   }
 
@@ -189,30 +222,37 @@ void BleKeyboardService::poll() {
     _discardPending = false;
     clearPendingText();
   }
-  if (!_enabled || !_connected || !_inputReport ||
-      _pendingOffset >= _pendingText.length() ||
-      millis() - _lastKeyAtMs < 8) {
+  if (!_enabled || !connected() || !_inputReport ||
+      (_reportCount == 0 && _pendingOffset >= _pendingText.length())) {
     return;
   }
 
-  sendCharacter(_pendingText[_pendingOffset++]);
-  _lastKeyAtMs = millis();
-  if (_pendingOffset >= _pendingText.length()) {
+  while (_pendingOffset < _pendingText.length() &&
+         kReportQueueSize - _reportCount >= 2) {
+    enqueueReport(_pendingText[_pendingOffset++]);
+    enqueueReport();
+  }
+
+  while (_reportCount > 0 && sendReport(_reportQueue[_reportHead])) {
+    _reportHead = (_reportHead + 1) % kReportQueueSize;
+    _reportCount--;
+  }
+
+  if (_reportCount == 0 && _pendingOffset >= _pendingText.length()) {
     clearPendingText();
   }
 }
 
-void BleKeyboardService::sendCharacter(char c) {
+void BleKeyboardService::enqueueReport(char c) {
   uint8_t encoded = 0;
-  if (c == '\n') {
+  if (c == 0) {
+    // An empty report releases every key.
+  } else if (c == '\n') {
     encoded = 0x28;
   } else if (c == '\t') {
     encoded = 0x2b;
   } else if (c >= 32 && c <= 126) {
     encoded = kAsciiToHid[static_cast<uint8_t>(c) - 32];
-  }
-  if (encoded == 0) {
-    return;
   }
 
   KeyboardReport report = {};
@@ -221,35 +261,50 @@ void BleKeyboardService::sendCharacter(char c) {
     encoded &= ~kShift;
   }
   report.keys[0] = encoded;
-  _inputReport->setValue(reinterpret_cast<uint8_t *>(&report), sizeof(report));
-  _inputReport->notify();
-  delay(3);
+  _reportQueue[(_reportHead + _reportCount) % kReportQueueSize] = report;
+  _reportCount++;
+}
 
-  report = {};
-  _inputReport->setValue(reinterpret_cast<uint8_t *>(&report), sizeof(report));
+bool BleKeyboardService::sendReport(const KeyboardReport &report) {
+  _inputReport->setValue(reinterpret_cast<const uint8_t *>(&report),
+                         sizeof(report));
+  _notifyAccepted = false;
+  _notifyAttemptInProgress = true;
   _inputReport->notify();
+  _notifyAttemptInProgress = false;
+  return _notifyAccepted;
 }
 
 void BleKeyboardService::clearPendingText() {
   _pendingText = "";
   _pendingOffset = 0;
+  _reportHead = 0;
+  _reportCount = 0;
 }
 
 void BleKeyboardService::markStateChanged() { _stateVersion++; }
 
 void BleKeyboardService::onConnect(BLEServer *) {
-  _connected = true;
+  _linkConnected = true;
+  _encrypted = false;
+  _authenticated = false;
+  _bonded = false;
+  _notifySubscribed = false;
   _pairingFailed = false;
   markStateChanged();
-  Log::client("BLE", "keyboard host connected");
+  Log::client("BLE", "keyboard link connected");
 }
 
 void BleKeyboardService::onDisconnect(BLEServer *) {
-  _connected = false;
+  _linkConnected = false;
+  _encrypted = false;
+  _authenticated = false;
+  _bonded = false;
+  _notifySubscribed = false;
   _pairingFailed = false;
   _discardPending = true;
   markStateChanged();
-  Log::client("BLE", "keyboard host disconnected");
+  Log::client("BLE", "keyboard link disconnected");
   if (_enabled) {
     BLEDevice::startAdvertising();
   }
@@ -257,25 +312,76 @@ void BleKeyboardService::onDisconnect(BLEServer *) {
 
 bool BleKeyboardService::onSecurityRequest() { return _enabled; }
 
-uint32_t BleKeyboardService::onPassKeyRequest() { return _pairingCode; }
+uint32_t BleKeyboardService::onPassKeyRequest() { return 0; }
 
-void BleKeyboardService::onPassKeyNotify(uint32_t passKey) {
-  _pairingCode = passKey;
-  markStateChanged();
+void BleKeyboardService::onPassKeyNotify(uint32_t) {}
+
+void BleKeyboardService::onStatus(BLECharacteristic *, Status status,
+                                  uint32_t code) {
+  if (_notifyAttemptInProgress && status == SUCCESS_NOTIFY) {
+    _notifyAccepted = true;
+  }
+  if (status != SUCCESS_NOTIFY) {
+    Log::client("BLE", "keyboard notify error=%s code=%lu",
+                notifyStatusName(status), static_cast<unsigned long>(code));
+  }
 }
 
 #if defined(CONFIG_BLUEDROID_ENABLED)
 void BleKeyboardService::onAuthenticationComplete(esp_ble_auth_cmpl_t auth) {
+  _encrypted = auth.success;
+  _authenticated = auth.success;
+  _bonded = auth.success;
   _pairingFailed = !auth.success;
   markStateChanged();
   Log::client("BLE", "keyboard pairing %s",
               auth.success ? "complete" : "failed");
 }
 #elif defined(CONFIG_NIMBLE_ENABLED)
+void BleKeyboardService::onConnect(BLEServer *server,
+                                   ble_gap_conn_desc *desc) {
+  const bool requested =
+      server && desc &&
+      server->requestConnParams(desc->conn_handle, 0x06, 0x0c, 0, 400);
+  Log::client("BLE", "keyboard fast params requested=%u interval=%u",
+              requested, desc ? desc->conn_itvl : 0);
+}
+
 void BleKeyboardService::onAuthenticationComplete(ble_gap_conn_desc *desc) {
-  _pairingFailed = !desc || !desc->sec_state.encrypted;
+  _encrypted = desc && desc->sec_state.encrypted;
+  _authenticated = desc && desc->sec_state.authenticated;
+  _bonded = desc && desc->sec_state.bonded;
+  _pairingFailed = !_encrypted || !_bonded;
   markStateChanged();
-  Log::client("BLE", "keyboard pairing %s",
-              _pairingFailed ? "failed" : "complete");
+  Log::client(
+      "BLE",
+      "keyboard security encrypted=%u authenticated=%u bonded=%u key_size=%u "
+      "authorize=%u conn_interval_units=%u report_queue=%u",
+      _encrypted, _authenticated, _bonded,
+      desc ? desc->sec_state.key_size : 0, desc ? desc->sec_state.authorize : 0,
+      desc ? desc->conn_itvl : 0, static_cast<unsigned>(kReportQueueSize));
+
+  static bool serviceChangedRequested = false;
+  if (!_pairingFailed && !serviceChangedRequested) {
+    serviceChangedRequested = true;
+    ble_svc_gatt_changed(0x0001, 0xffff);
+    Log::client("BLE", "keyboard Service Changed requested");
+  }
+}
+
+void BleKeyboardService::onConnParamsUpdate(uint16_t, uint16_t interval,
+                                            uint16_t latency, uint16_t timeout,
+                                            uint8_t status) {
+  Log::client("BLE",
+              "keyboard params status=%u interval=%u latency=%u timeout=%u",
+              status, interval, latency, timeout);
+}
+
+void BleKeyboardService::onSubscribe(BLECharacteristic *,
+                                     ble_gap_conn_desc *, uint16_t subValue) {
+  _notifySubscribed = (subValue & kNimbleSubNotify) != 0;
+  markStateChanged();
+  Log::client("BLE", "keyboard input subscription notify=%u value=0x%04x",
+              _notifySubscribed, subValue);
 }
 #endif

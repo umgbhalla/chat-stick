@@ -1,0 +1,608 @@
+version: 2
+
+goal:
+  title: "BLE Keyboard Recovery Release"
+  slug: "ble-keyboard-recovery"
+  kind: recovery
+  tranche: "validate, repair, live-prove, publish, and audit one working BLE keyboard release"
+  status: active
+  intake:
+    original_request: "research and finalise a new update goal mode"
+    interpreted_outcome: "Publish a new Waveshare firmware only after its Type Test generates real keyboard input on this Mac."
+    input_shape: recovery
+    audience: "owner of the connected Waveshare Chat Stick and Mac"
+    authority: approved
+    proof_type: demo
+    completion_proof: "macOS paired and connected, hidutil keyboard registration, observed Type Test input, successful OTA publication, and live endpoint version confirmation"
+    likely_misfire: "mistaking a raw BLE link or speculative code review for a working HID keyboard and publishing it"
+    blind_spots_considered:
+      - "NimBLE versus Bluedroid semantics"
+      - "bonding, encryption, and macOS stale-pair state"
+      - "actual input-report subscription readiness"
+      - "HOGP report framing"
+      - "Wi-Fi and BLE coexistence"
+      - "shared dirty worktree overlap"
+      - "keyboard-only path accidentally calling AI"
+    existing_plan_facts:
+      - "v15 is published and Type Test fails"
+      - "the Waveshare framework configuration enables NimBLE"
+      - "v15 sets connected on the raw server callback"
+      - "v15 manipulates BLE2902 instead of observing a NimBLE subscription"
+      - "the current Mac bond was discarded after a failed reconnect"
+
+rules:
+  pm_owns_state: true
+  one_active_task: true
+  max_write_workers: 1
+  no_implementation_without_worker_or_pm_task: true
+  no_completion_without_judge_or_pm_audit: true
+  planning_is_not_completion: true
+  queued_required_worker_blocks_completion: true
+  continuous_until_full_outcome: true
+  missing_input_or_credentials_do_not_stop_goal: true
+  preserve_and_validate_existing_plan: true
+  intake_misfire_must_be_audited: true
+
+agents:
+  scout: installed
+  worker: installed
+  judge: installed
+
+visual_board:
+  selected: none
+  local:
+    status: not_requested
+    url: null
+    command: "npx goalbuddy board docs/goals/ble-keyboard-recovery"
+  github_projects:
+    status: not_requested
+    url: null
+    command: "npx goalbuddy extend github-projects"
+    missing: []
+
+active_task: T016
+
+tasks:
+  - id: T001
+    type: scout
+    assignee: Scout
+    status: done
+    reasoning_hint: high
+    objective: "Produce an evidence receipt for the exact v15 failure and the minimum host-verifiable repair."
+    inputs:
+      - "devices/firmware/common/src/services/BleKeyboardService.cpp"
+      - "devices/firmware/common/src/services/BleKeyboardService.h"
+      - "devices/firmware/common/src/app/AppControllerImpl.h"
+      - "installed Arduino-ESP32 3.3.11 BLE/NimBLE sources"
+      - "official Espressif HID example and Bluetooth HOGP behavior"
+      - "current macOS blueutil and hidutil state"
+    constraints:
+      - "Read-only."
+      - "Separate confirmed causes from hypotheses."
+      - "Explain why Type Test can drain without producing a host event."
+      - "Identify a concrete live-proof harness."
+    expected_output:
+      - "Exact local call flow"
+      - "Confirmed root causes"
+      - "Rejected prior hypotheses"
+      - "Minimum fix surface"
+      - "Host proof procedure"
+    receipt:
+      result: done
+      summary: "Confirmed v15 conflates GAP link with HID readiness: Type Test queues on raw connect, poll consumes every character, and NimBLE rejects notify when no host subscription exists. BLE2902 manipulation does not subscribe a NimBLE peer; eight-byte HOGP payload remains correct. Historical host failure stage remains unproven without a connected device trace."
+      evidence:
+        - "devices/firmware/common/src/services/BleKeyboardService.cpp:153"
+        - "devices/firmware/common/src/services/BleKeyboardService.cpp:188"
+        - "devices/firmware/common/src/services/BleKeyboardService.cpp:241"
+        - "/Users/umang/.platformio/packages/framework-arduinoespressif32/libraries/BLE/src/BLECharacteristic.cpp:1012"
+        - "/Users/umang/.platformio/packages/framework-arduinoespressif32/libraries/BLE/src/BLE2902.cpp:132"
+        - "https://files.bluetooth.com/wp-content/uploads/2024/10/HOGP.TS_.p11.pdf"
+      candidate_fix: "Track raw link, successful encryption, and NIMBLE_SUB_NOTIFY separately; make connected mean all three; remove BLE2902 manipulation; do not dequeue before readiness."
+      live_state: "Mac entry was paired but disconnected, absent from hidutil, and no USB serial device was attached."
+
+  - id: T002
+    type: judge
+    assignee: Judge
+    status: done
+    reasoning_hint: high
+    objective: "Challenge the Scout diagnosis and authorize one bounded implementation only if its proof plan can distinguish subscription, authentication, and report-format failures."
+    inputs:
+      - "T001 receipt"
+      - "current dirty diff"
+    constraints:
+      - "Read-only."
+      - "Reject another release based only on compilation or BLE link state."
+      - "Preserve unrelated dirty changes."
+    expected_output:
+      - "Decision"
+      - "Exact Worker objective"
+      - "allowed_files"
+      - "verify"
+      - "stop_if"
+    receipt:
+      result: done
+      decision: approved
+      summary: "Authorize a two-file NimBLE readiness repair. Keep current SC+MITM+bond security until live traces identify authentication failure; AppController needs no change because redefining connected() gates all existing UI and Type Test callers. SUCCESS_NOTIFY is local submission evidence only, not host delivery proof."
+      next_allowed_task: T003
+      missing_evidence:
+        - "Fresh serial trace for link, security bits, subscription, and notify status."
+        - "macOS hidutil registration and exact Type Test text."
+
+  - id: T003
+    type: worker
+    assignee: Worker
+    status: done
+    reasoning_hint: medium
+    objective: "In BleKeyboardService only, separate raw link, security, subscription, and notify states; make connected mean HID-ready; remove BLE2902 manipulation; and build a local Waveshare candidate without publishing it."
+    allowed_files:
+      - "devices/firmware/common/src/services/BleKeyboardService.cpp"
+      - "devices/firmware/common/src/services/BleKeyboardService.h"
+    verify:
+      - "git diff --check -- devices/firmware/common/src/services/BleKeyboardService.h devices/firmware/common/src/services/BleKeyboardService.cpp"
+      - "No BLE2902 or setNotifications remains in BleKeyboardService"
+      - "Input report registers onSubscribe and onStatus callbacks and logs all NimBLE security bits"
+      - "PlatformIO Waveshare release build"
+      - "Inspect the final two-file diff"
+    stop_if:
+      - "Any implementation requires AppController, Config, framework, or other files."
+      - "The resolved build is not Arduino-ESP32 3.3.11 with CONFIG_NIMBLE_ENABLED."
+      - "The input-report onSubscribe or onStatus callback cannot be registered without replacing a required callback."
+      - "Security settings must change before a live trace identifies an authentication-stage failure."
+      - "The build fails twice for the same reason."
+      - "The candidate would need flashing or OTA publication for Worker verification."
+    receipt:
+      result: done
+      summary: "Removed the ineffective BLE2902 manipulation, registered the input-report callbacks, and made readiness require link, encryption, authentication, bonding, and host notification subscription. Pending text is gated on that readiness, while local notify outcomes are logged without claiming host delivery. The exact Waveshare Arduino-ESP32 3.3.11 release build succeeded; nothing was flashed or published."
+      changed_files:
+        - "devices/firmware/common/src/services/BleKeyboardService.h"
+        - "devices/firmware/common/src/services/BleKeyboardService.cpp"
+      commands:
+        - command: "git diff --check -- devices/firmware/common/src/services/BleKeyboardService.h devices/firmware/common/src/services/BleKeyboardService.cpp"
+          status: pass
+        - command: "rg callback, security, and subscription symbols in BleKeyboardService"
+          status: pass
+        - command: "/Users/umang/.platformio/penv/bin/pio run -d devices/firmware/waveshare"
+          status: pass
+        - command: "git diff -- devices/firmware/common/src/services/BleKeyboardService.h devices/firmware/common/src/services/BleKeyboardService.cpp"
+          status: pass
+      verification:
+        - "git diff --check passed"
+        - "BLE2902 and setNotifications are absent from the service"
+        - "callback and security-state inspection passed"
+        - "Waveshare PlatformIO release build passed"
+
+  - id: T004
+    type: pm
+    assignee: PM
+    status: blocked
+    reasoning_hint: high
+    objective: "Flash the local candidate, establish a fresh macOS bond, and prove real HID input before release."
+    inputs:
+      - "T003 build receipt and firmware artifact"
+      - "connected Waveshare USB serial device"
+      - "macOS blueutil, hidutil, and a controlled focused input/event monitor"
+    constraints:
+      - "Do not publish OTA."
+      - "Forget/re-pair only the Chat Stick Keyboard bond."
+      - "Require actual host input evidence, not device UI status."
+    expected_output:
+      - "flash result"
+      - "pairing and connection evidence"
+      - "hidutil registration evidence"
+      - "Type Test key-event or text evidence"
+    progress:
+      candidate: "devices/firmware/waveshare/.pio/build/waveshare-esp32-s3-touch-amoled-1_8/firmware.bin"
+      candidate_size: "1.6 MB"
+      flash_state: "Successfully flashed and hash-verified over /dev/cu.usbmodem2101 to ESP32-S3 80:b5:4e:db:42:30."
+      host_state: "Chat Stick Keyboard remains paired but disconnected and absent from hidutil after the local flash."
+      waiting_for: "On-device Menu > Device > BLE keyboard > Start Bluetooth so fresh pairing can proceed."
+      proof_harness: "hidutil keyboard matching plus exact TextEdit document-content readback after on-device Type Test."
+    receipt:
+      result: blocked
+      summary: "The candidate flashed successfully and macOS reported Chat Stick Keyboard paired and connected, but hidutil and IOHIDDevice had no Chat Stick entry and the on-device Type Test produced no host text. The candidate therefore failed the required live gate and was not published."
+      evidence:
+        - "ESP32-S3 local upload succeeded with flash hash verification."
+        - "blueutil reported address 80-b5-4e-db-42-31 paired=true connected=true."
+        - "hidutil list --matching keyboard contained no Chat Stick device."
+        - "ioreg IOHIDDevice contained no Chat Stick Keyboard."
+        - "User-observed Type Test produced no focused-input text."
+      blocked_by: T006
+
+  - id: T006
+    type: scout
+    assignee: Scout
+    status: done
+    reasoning_hint: high
+    objective: "Diagnose why macOS maintains a BLE link but refuses to register the flashed NimBLE HOGP service as an IOHID keyboard, using live host logs, exact Arduino-ESP32 3.3.11 service definitions, and primary HOGP/Espressif sources."
+    inputs:
+      - "T004 failed live receipt"
+      - "devices/firmware/common/src/services/BleKeyboardService.h"
+      - "devices/firmware/common/src/services/BleKeyboardService.cpp"
+      - "installed Arduino-ESP32 3.3.11 BLEHIDDevice and NimBLE sources"
+      - "current macOS Bluetooth, bluetoothd, HID, blueutil, hidutil, and ioreg state"
+    constraints:
+      - "Read-only."
+      - "Separate host-registration causes from notification-delivery causes."
+      - "Use primary sources for technical claims."
+      - "Do not approve OTA publication."
+    expected_output:
+      - "Exact failed host stage"
+      - "Supported root cause or tight ranked hypotheses"
+      - "Minimum next repair and live discriminator"
+    receipt:
+      result: done
+      summary: "The failed run reached macOS pairing and a BLE link but stopped before IOHID keyboard creation and input-report subscription. The repo already supports BOOT-free native USB upload and monitoring, and ordinary app uploads preserve the NimBLE bond NVS partition. Existing callback logs are sufficient for the first monitored replay. Arduino-ESP32 3.3.11 also has a confirmed byte-swapped PnP ID conformance defect, but its causal role remains unproven."
+      evidence:
+        - "flash.sh auto-detects /dev/cu.usbmodem*, uploads with PlatformIO, and supports --monitor."
+        - "ARDUINO_USB_MODE=1 and ARDUINO_USB_CDC_ON_BOOT=1 are enabled."
+        - "CONFIG_BT_NIMBLE_NVS_PERSIST=1 is enabled in the resolved ESP32-S3 framework."
+        - "Normal upload excludes the NVS partition."
+        - "BleKeyboardService logs link, security bits, subscription, and notify outcomes."
+        - "BLEHIDDevice::pnp serializes 16-bit PnP fields in the wrong byte order for the Bluetooth DIS contract."
+      commands:
+        - "Inspect live blueutil, hidutil, IOHID, USB, and bluetoothd state"
+        - "Inspect flash.sh, PlatformIO USB flags, uploader, partition table, and NimBLE NVS configuration"
+        - "Inspect Arduino-ESP32 3.3.11 BLEHIDDevice and primary Espressif and HOGP sources"
+
+  - id: T007
+    type: judge
+    assignee: Judge
+    status: done
+    reasoning_hint: high
+    objective: "Authorize the minimum debug-build and next HID repair tranche from T006, preserving native USB auto-flash and bonds while ensuring the next live run can prove service creation, security, subscription, and host registration."
+    inputs:
+      - "T006 receipt"
+      - "flash.sh"
+      - "devices/firmware/waveshare/platformio.ini"
+      - "BleKeyboardService live instrumentation"
+      - "macOS bluetoothd does-not-have-HID_SERVICE evidence"
+    constraints:
+      - "Read-only."
+      - "Honor the explicit request for a debug build."
+      - "Do not add another uploader when native USB auto-reset already works."
+      - "Do not erase NVS or unpair the Mac again."
+      - "Do not authorize OTA publication."
+    expected_output:
+      - "Decision"
+      - "Exact Worker allowed_files and verify commands"
+      - "Live replay procedure"
+    receipt:
+      result: done
+      decision: approved
+      summary: "Authorize exactly a two-file debug-build tranche: a Waveshare debug PlatformIO environment and a composable flash.sh --debug switch. Keep the native USB uploader, port discovery, monitor flow, and NVS-preserving upload. Existing BLE callbacks plus Arduino core debug logs are sufficient for the next replay; do not change BLE or PnP code before capturing it."
+      missing_evidence:
+        - "Monitored 0x1812 service creation and advertising."
+        - "Ordered link, security, subscription, and notify trace."
+        - "Persistent pairing across debug flash and restart."
+        - "hidutil registration and exact Type Test text."
+
+  - id: T008
+    type: worker
+    assignee: Worker
+    status: done
+    reasoning_hint: medium
+    objective: "Add an explicit Waveshare debug PlatformIO environment and a composable flash.sh --debug selector, then build it without flashing, unpairing, erasing NVS, or publishing."
+    allowed_files:
+      - "devices/firmware/waveshare/platformio.ini"
+      - "flash.sh"
+    verify:
+      - "git diff --check -- flash.sh devices/firmware/waveshare/platformio.ini"
+      - "bash -n flash.sh"
+      - "Debug symbols and selector inspection"
+      - "PlatformIO Waveshare debug build"
+      - "Inspect exact two-file diff"
+    stop_if:
+      - "Any implementation requires another file."
+      - "The debug environment fails to inherit the release board, partitions, USB flags, dependencies, or build flags."
+      - "The normal flash path would build or upload multiple environments."
+      - "The debug binary does not fit the app partition."
+      - "The work requires another uploader, BOOT mode, NVS erase, unpairing, BLE/PnP edits, flashing, or OTA publication."
+    receipt:
+      result: done
+      summary: "Added a Waveshare debug environment inheriting the release board, partition, dependencies, USB flags, and build flags, with build_type=debug and CORE_DEBUG_LEVEL=4. Added composable flash.sh --debug selection; Waveshare explicitly selects release or debug, while M5 rejects --debug. The debug-only build passed at 27% flash. Nothing was flashed, erased, unpaired, or published."
+      changed_files:
+        - "devices/firmware/waveshare/platformio.ini"
+        - "flash.sh"
+      commands:
+        - cmd: "git diff --check -- flash.sh devices/firmware/waveshare/platformio.ini"
+          status: pass
+        - cmd: "bash -n flash.sh"
+          status: pass
+        - cmd: "rg debug environment and selector symbols"
+          status: pass
+        - cmd: "/Users/umang/.platformio/penv/bin/pio run -d devices/firmware/waveshare -e waveshare-esp32-s3-touch-amoled-1_8-debug"
+          status: pass
+        - cmd: "git diff -- flash.sh devices/firmware/waveshare/platformio.ini"
+          status: pass
+
+  - id: T009
+    type: pm
+    assignee: PM
+    status: blocked
+    reasoning_hint: high
+    objective: "Flash the debug build through native USB without NVS erase, retain the complete serial trace while the owner uses BLE keyboard mode, and classify the first missing HID stage before any further repair."
+    inputs:
+      - "T008 debug build and flash.sh --debug --monitor"
+      - "USB-connected Waveshare"
+      - "macOS bluetoothd, blueutil, hidutil, and IOHID state"
+    constraints:
+      - "Do not use erase-flash or touch NVS."
+      - "Do not unpair macOS again."
+      - "Do not publish OTA."
+      - "Do not edit BLE or PnP code during the replay."
+    expected_output:
+      - "USB auto-flash result"
+      - "complete service, link, security, subscription, and notify trace"
+      - "pair persistence result"
+      - "hidutil and Type Test result"
+    progress:
+      debug_artifact: "devices/firmware/waveshare/.pio/build/waveshare-esp32-s3-touch-amoled-1_8-debug/firmware.bin"
+      debug_artifact_size: "1.7 MB"
+      waiting_for: "Native USB serial port to enumerate again."
+    receipt:
+      result: blocked
+      summary: "The native USB debug flash succeeded and preserved NVS, but the build_type=debug image produced a black display and no application serial output after automatic and USB resets. Restoring the release environment over the same USB path and power-cycling immediately restored display initialization, serial logs, Wi-Fi, and WebSocket operation. The live A/B test isolates the failure to debug build-mode runtime behavior, so the diagnostic environment must retain release optimization while enabling debug logs."
+      evidence:
+        - "Debug image flash and hash verification succeeded."
+        - "Debug image remained black with zero application serial output after hard USB reset."
+        - "Release image restored over USB without NVS erase."
+        - "Release image booted after power cycle and logged Audio, WiFi, WS, OTA, Power, and Loop state."
+      blocked_by: T010
+
+  - id: T010
+    type: worker
+    assignee: Worker
+    status: done
+    reasoning_hint: medium
+    objective: "Keep the Waveshare diagnostic environment and CORE_DEBUG_LEVEL=4, but use the proven release optimization/runtime instead of PlatformIO build_type=debug; build only and preserve the existing flash selector."
+    allowed_files:
+      - "devices/firmware/waveshare/platformio.ini"
+    verify:
+      - "git diff --check -- devices/firmware/waveshare/platformio.ini"
+      - "Diagnostic env retains CORE_DEBUG_LEVEL=4 and release build_type"
+      - "PlatformIO diagnostic build succeeds and fits"
+      - "Inspect exact one-file diff"
+    stop_if:
+      - "Any implementation requires another file."
+      - "The diagnostic environment loses inherited USB, partition, dependency, or release flags."
+      - "The build fails twice or does not fit."
+      - "The work requires flashing, NVS erase, unpairing, BLE/PnP edits, or OTA publication."
+    receipt:
+      result: done
+      summary: "Changed only the diagnostic environment from build_type=debug to build_type=release while retaining CORE_DEBUG_LEVEL=4 and inherited Waveshare settings. The diagnostic build succeeded at 25.8% flash usage; nothing was flashed, erased, unpaired, or published."
+      changed_files:
+        - "devices/firmware/waveshare/platformio.ini"
+      commands:
+        - cmd: "git diff --check -- devices/firmware/waveshare/platformio.ini"
+          status: pass
+        - cmd: "/Users/umang/.platformio/penv/bin/pio run -d devices/firmware/waveshare -e waveshare-esp32-s3-touch-amoled-1_8-debug"
+          status: pass
+
+  - id: T011
+    type: judge
+    assignee: Judge
+    status: done
+    reasoning_hint: high
+    objective: "From the decisive live trace, authorize exactly one minimum HID conformance repair that can explain why macOS subscribes and the device reports SUCCESS_NOTIFY yet creates no usable keyboard input."
+    inputs:
+      - "T003 candidate and live release serial trace"
+      - "macOS bluetoothd, blueutil, hidutil, and IOHID evidence"
+      - "Arduino-ESP32 3.3.11 BLEHIDDevice implementation and official Server_Gamepad example"
+      - "Bluetooth DIS and HOGP primary specifications"
+    constraints:
+      - "Read-only."
+      - "Choose one causal variable for the next flash unless two independent conformance defects cannot be tested separately."
+      - "Prefer an app-owned workaround over patching the installed framework."
+      - "Do not erase NVS, unpair macOS, or authorize OTA publication."
+    expected_output:
+      - "Decision"
+      - "Exact next Worker objective and allowed files"
+      - "One-flash host discriminator"
+    live_evidence:
+      - "macOS paired and connected; BLE security encrypted=1 authenticated=1 bonded=1."
+      - "macOS subscribed to the input report with value=0x0001."
+      - "Every Type Test key notification returned local SUCCESS_NOTIFY, but no focused input received text."
+      - "macOS parsed byte-swapped PnP values VID=0x3A30 PID=0x0110 VS=2 and repeatedly logged does not have _HID_SERVICE_."
+      - "The official Arduino-ESP32 3.3.11 Gamepad example puts report ID 1 inside the notified payload."
+    receipt:
+      result: done
+      decision: approved
+      summary: "Rejected adding a Report ID byte because HOGP requires the host to prepend the ID before handing the GATT value to the HID driver. Authorized only the observed PnP endian workaround as the next one-flash discriminator."
+      missing_evidence:
+        - "macOS parses VID=0x303A PID=0x1001 VS=0x0100 after the workaround."
+        - "Corrected PnP either creates IOHID and exact Type Test text or cleanly eliminates PnP as the blocker."
+
+  - id: T012
+    type: worker
+    assignee: Worker
+    status: done
+    reasoning_hint: medium
+    objective: "Compensate at the app-owned PnP call for Arduino-ESP32 3.3.11's high-byte-first serialization, preserving the correct eight-byte report and every other BLE behavior."
+    allowed_files:
+      - "devices/firmware/common/src/services/BleKeyboardService.cpp"
+    verify:
+      - "git diff --check -- devices/firmware/common/src/services/BleKeyboardService.cpp"
+      - "PnP call is exactly pnp(0x02, 0x3a30, 0x0110, 0x0001)"
+      - "PlatformIO Waveshare diagnostic build"
+      - "Inspect exact one-file diff"
+    stop_if:
+      - "Any other file is required."
+      - "KeyboardReport, report map, security, subscription, or notify behavior would change."
+      - "The build fails twice or does not fit."
+      - "Work requires framework patching, NVS erase, unpairing, flashing, or OTA publication."
+    receipt:
+      result: done
+      summary: "Replaced only the PnP call arguments with the Arduino-ESP32 3.3.11 endian workaround. The eight-byte report and all security, subscription, and notification behavior remain unchanged; the diagnostic release-mode build succeeded at 25.8% flash usage."
+      changed_files:
+        - "devices/firmware/common/src/services/BleKeyboardService.cpp"
+      commands:
+        - cmd: "git diff --check -- devices/firmware/common/src/services/BleKeyboardService.cpp"
+          status: pass
+        - cmd: "/Users/umang/.platformio/penv/bin/pio run -d devices/firmware/waveshare -e waveshare-esp32-s3-touch-amoled-1_8-debug"
+          status: pass
+
+  - id: T013
+    type: pm
+    assignee: PM
+    status: done
+    reasoning_hint: high
+    objective: "Flash the one-line PnP candidate over native USB without NVS erase or unpairing, prove the corrected host identity, and run one exact Type Test host-input check."
+    inputs:
+      - "T012 diagnostic artifact"
+      - "/dev/cu.usbmodem2101"
+      - "existing macOS bond 80-b5-4e-db-42-31"
+    constraints:
+      - "Do not erase NVS or unpair the Mac."
+      - "Do not publish OTA."
+      - "Stop if macOS retains stale PnP identity; classify that replay as cache-inconclusive."
+    expected_output:
+      - "USB flash and boot evidence"
+      - "persistent bonded reconnect evidence"
+      - "corrected PnP identity evidence"
+      - "hidutil or IOHID registration and exact Type Test text"
+    progress:
+      candidate_sha256: "6f6acd6d9e77fd9feaf58c4bdff88f05ec9de667a988b6c2d4e4eb03dd6351cd"
+      flash_attempt: "PnP-only candidate flashed and hash-verified first in diagnostic env, then in the normal release env after CORE_DEBUG_LEVEL=4 again produced black/no-serial runtime. Neither flash touched NVS."
+      current_usb_state: "Normal release candidate is flashed; native USB remains enumerated but the application needs the board's known physical power cycle after upload."
+      waiting_for: "One physical USB unplug/replug to boot the flashed normal release candidate; no BOOT mode or unpairing."
+    receipt:
+      result: done
+      summary: "Candidate A flashed and hash-verified without touching NVS. After a fresh pairing, macOS read corrected VID 0x303A and PID 0x1001, classified the device as Compatible LE HID, and remained connected, but hidutil contained no Chat Stick IOHID device and Type Test produced no output. PnP endian repair is retained as conformance cleanup but eliminated as the HID blocker."
+      evidence:
+        - "blueutil: paired=true connected=true for 80-b5-4e-db-42-31."
+        - "system_profiler: device_vendorID=0x303A device_productID=0x1001."
+        - "bluetoothd: Compatible LE HID with VID 0x303a / PID 0x1001, followed by does not have _HID_SERVICE_."
+        - "hidutil Chat Stick filter returned an empty array."
+        - "Owner-observed Type Test produced no keyboard output."
+
+  - id: T014
+    type: judge
+    assignee: Judge
+    status: done
+    reasoning_hint: high
+    objective: "Authorize or reject one conformant Boot Keyboard service-shape candidate after corrected PnP proved insufficient, including a cache-safe live discriminator."
+    inputs:
+      - "T013 negative live receipt"
+      - "attached HOGP, HIDS, DIS, GATT caching research"
+      - "Arduino-ESP32 3.3.11 BLEHIDDevice bootInput and bootOutput implementation"
+      - "current BleKeyboardService and fresh macOS pairing/log evidence"
+    constraints:
+      - "Read-only."
+      - "Keep the eight-byte Report characteristic payload."
+      - "Do not erase NVS, delete the existing bond, or authorize OTA publication."
+      - "Prefer app-owned use of existing BLEHIDDevice surfaces; patch framework only if no owned conformant surface exists."
+      - "Account explicitly for bonded GATT caching and Service Changed support."
+    expected_output:
+      - "Decision"
+      - "Exact allowed files and minimal implementation"
+      - "Cache-safe flash and host discriminator"
+    receipt:
+      result: done
+      decision: approved
+      summary: "Authorized one inseparable Candidate B: add conformant Boot Keyboard Input and Output characteristics through existing helpers, then request full-range Service Changed exactly once after successful bonded authentication. Keep Report Protocol and the eight-byte 0x2A4D payload unchanged."
+      missing_evidence:
+        - "Service Changed indication and host rediscovery."
+        - "Fresh 0x2A22 READ|NOTIFY plus CCCD and 0x2A32 READ|WRITE|WRITE_NR."
+        - "IOHID registration and exact Type Test text."
+
+  - id: T015
+    type: worker
+    assignee: Worker
+    status: done
+    reasoning_hint: medium
+    objective: "Add conformant Boot Keyboard characteristics and one-per-boot bonded GATT cache invalidation in BleKeyboardService.cpp only, preserving the eight-byte Report Protocol path."
+    allowed_files:
+      - "devices/firmware/common/src/services/BleKeyboardService.cpp"
+    verify:
+      - "git diff --check -- devices/firmware/common/src/services/BleKeyboardService.cpp"
+      - "bootInput has Read and Notify through existing helper and setReadProperty"
+      - "bootOutput uses existing conformant helper"
+      - "ble_svc_gatt_changed(0x0001, 0xffff) is requested once per boot after bonded authentication"
+      - "PlatformIO normal Waveshare release build"
+      - "Inspect exact one-file diff"
+    stop_if:
+      - "Any other file is required."
+      - "Direct characteristic construction or framework patching is required."
+      - "KeyboardReport, report map, security policy, PnP, advertising, or Protocol Mode would change."
+      - "The release build fails twice or does not fit."
+      - "Work requires flashing, NVS erase, deleting the bond, temporary identity, or OTA publication."
+    receipt:
+      result: done
+      summary: "Added Boot Keyboard Input through the existing helper plus Read, added the conformant Boot Output helper, and requested full-range Service Changed once per boot after successful bonded authentication. The normal Waveshare release build succeeded at 25.1%; report payload and unrelated behavior are unchanged."
+      changed_files:
+        - "devices/firmware/common/src/services/BleKeyboardService.cpp"
+      commands:
+        - cmd: "git diff --check -- devices/firmware/common/src/services/BleKeyboardService.cpp"
+          status: pass
+        - cmd: "/Users/umang/.platformio/penv/bin/pio run -d devices/firmware/waveshare -e waveshare-esp32-s3-touch-amoled-1_8"
+          status: pass
+
+  - id: T016
+    type: pm
+    assignee: PM
+    status: active
+    reasoning_hint: high
+    objective: "Flash Candidate B through native USB, preserve the existing bond, prove cache invalidation/fresh HID registration, and run exact host text plus reconnect checks."
+    inputs:
+      - "T015 normal release artifact"
+      - "/dev/cu.usbmodem2101"
+      - "existing paired and connected Chat Stick identity"
+    constraints:
+      - "Do not use the failing debug environment."
+      - "Do not erase NVS or delete the bond."
+      - "Do not publish OTA."
+      - "Stop as cache-inconclusive if Service Changed and rediscovery cannot be evidenced."
+    expected_output:
+      - "flash hash and boot evidence"
+      - "existing-bond reconnect"
+      - "Service Changed request/host registration evidence"
+      - "hidutil and IOHID registration"
+      - "exact Type Test text and reconnect repeat"
+    receipt: null
+
+  - id: T005
+    type: pm
+    assignee: PM
+    status: queued
+    reasoning_hint: medium
+    objective: "Publish the proven Waveshare firmware through the authenticated OTA path and verify the live release metadata."
+    inputs:
+      - "T004 live proof receipt"
+      - "publish-ota-release.sh"
+    constraints:
+      - "Never print credentials."
+      - "Publish only the exact proven source and version."
+      - "Preserve unrelated Worker and firmware release changes."
+    expected_output:
+      - "published version"
+      - "artifact size"
+      - "live firmware-check response"
+    receipt: null
+
+  - id: T999
+    type: judge
+    assignee: Judge
+    status: queued
+    reasoning_hint: high
+    objective: "Audit the full recovery against the original request and reject completion without live HID and OTA evidence."
+    inputs:
+      - "All task receipts"
+      - "current dirty diff"
+      - "latest live OTA metadata"
+    constraints:
+      - "Read-only."
+      - "Reject completion if any required Worker or PM task remains queued or active."
+      - "Reject completion if Type Test evidence is inferred rather than observed."
+    expected_output:
+      - "complete | not_complete"
+      - "full_outcome_complete: true | false"
+      - "missing evidence"
+      - "next task if not complete"
+    receipt: null
+
+checks:
+  dirty_fingerprint: "pre-existing-shared-dirty-worktree"
+  last_verification:
+    result: unknown
+    task: null
+    commands: []

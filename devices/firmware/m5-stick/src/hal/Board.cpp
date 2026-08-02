@@ -118,6 +118,8 @@ bool buttonAIsPressed() { return M5.BtnA.isPressed(); }
 
 bool buttonBIsPressed() { return M5.BtnB.isPressed(); }
 
+TouchGesture consumeTouchGesture() { return TouchGesture::None; }
+
 void setDisplayBrightness(uint8_t brightness) {
   currentBrightness = brightness;
   M5.Display.setBrightness(brightness);

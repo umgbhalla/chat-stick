@@ -10,7 +10,6 @@ export interface Env {
 	OPENROUTER_MODEL?: string
 	OPENROUTER_TRANSCRIPTION_MODEL?: string
 	OPENROUTER_VOICE?: string
-	AI?: Ai
 	VECTORIZE?: VectorizeIndex
 	DB: D1Database
 	HISTORY_API_TOKEN: string
@@ -21,35 +20,45 @@ export interface Env {
 
 const LEGACY_FIRMWARE_PREFIX = 'chat-stick/firmware/'
 const FIRMWARE_DEVICE_IDS = new Set(['m5-stick', 'waveshare'])
+const MAX_FIRMWARE_BYTES = 4 * 1024 * 1024
 
 type FirmwareRelease = {
 	version: number
-	key: string
+	source: 'r2' | 'd1'
+	key?: string
 	size?: number
+	sha256?: string
 }
 
 async function findLatestFirmware(
 	env: Env,
 	device: string
 	): Promise<FirmwareRelease | null> {
-	if (!env.STORAGE) return null
 	let latest: FirmwareRelease | null = null
-	const prefixes =
-		device === 'm5-stick'
-			? [`chat-stick/firmware/${device}/`, LEGACY_FIRMWARE_PREFIX]
-			: [`chat-stick/firmware/${device}/`]
-	for (const prefix of prefixes) {
-		const list = await env.STORAGE.list({ prefix })
-		for (const obj of list.objects) {
-			const objectName = obj.key.slice(prefix.length)
-			if (objectName.includes('/')) continue
-			const match = objectName.match(/^firmware-v(\d+)\.bin$/)
-			if (!match) continue
-			const version = Number(match[1])
-			if (!latest || version > latest.version) {
-				latest = { version, key: obj.key, size: obj.size }
+	if (env.STORAGE) {
+		const prefixes =
+			device === 'm5-stick'
+				? [`chat-stick/firmware/${device}/`, LEGACY_FIRMWARE_PREFIX]
+				: [`chat-stick/firmware/${device}/`]
+		for (const prefix of prefixes) {
+			const list = await env.STORAGE.list({ prefix })
+			for (const obj of list.objects) {
+				const objectName = obj.key.slice(prefix.length)
+				if (objectName.includes('/')) continue
+				const match = objectName.match(/^firmware-v(\d+)\.bin$/)
+				if (!match) continue
+				const version = Number(match[1])
+				if (!latest || version > latest.version) {
+					latest = { version, source: 'r2', key: obj.key, size: obj.size }
+				}
 			}
 		}
+	}
+	const row = await env.DB.prepare(
+		'SELECT version, size, sha256 FROM firmware_releases WHERE device = ? ORDER BY version DESC LIMIT 1',
+	).bind(device).first<{ version: number; size: number; sha256: string }>()
+	if (row && (!latest || row.version > latest.version)) {
+		latest = { ...row, source: 'd1' }
 	}
 	return latest
 }
@@ -110,6 +119,36 @@ export default {
 				return vectorSearch(q, { AI: env.AI, VECTORIZE: env.VECTORIZE })
 			}
 
+			case '/admin/firmware': {
+				if (!isAuthorizedAdminRequest(request, env)) {
+					return new Response('Unauthorized', { status: 401, headers: corsHeaders() })
+				}
+				if (request.method !== 'PUT') {
+					return new Response('Method not allowed', { status: 405, headers: corsHeaders() })
+				}
+				const device = resolveFirmwareDevice(url)
+				const version = Number(url.searchParams.get('version') || '0')
+				if (!Number.isInteger(version) || version <= 0) {
+					return json({ error: 'version must be a positive integer' }, { status: 400 })
+				}
+				const declaredSize = Number(request.headers.get('content-length') || '0')
+				if (declaredSize > MAX_FIRMWARE_BYTES) {
+					return json({ error: 'firmware exceeds 4 MB' }, { status: 413 })
+				}
+				const content = await request.arrayBuffer()
+				if (!content.byteLength || content.byteLength > MAX_FIRMWARE_BYTES) {
+					return json({ error: 'firmware must be between 1 byte and 4 MB' }, { status: content.byteLength ? 413 : 400 })
+				}
+				const sha256 = await sha256Hex(content)
+				await env.DB.prepare(
+					`INSERT INTO firmware_releases (device, version, size, sha256, content, notes, created_at)
+					 VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+					 ON CONFLICT(device, version) DO UPDATE SET size=excluded.size, sha256=excluded.sha256,
+					 content=excluded.content, notes=excluded.notes, created_at=excluded.created_at`,
+				).bind(device, version, content.byteLength, sha256, content, url.searchParams.get('notes') || '').run()
+				return json({ ok: true, device, version, size: content.byteLength, sha256 })
+			}
+
 			case '/health':
 				return new Response('ok')
 
@@ -158,16 +197,33 @@ export default {
 					return new Response('Firmware version unavailable', { status: 404 })
 				}
 
-				if (!env.STORAGE) return new Response('Firmware download unavailable', { status: 404 })
-				const object = await env.STORAGE.get(latest.key)
-				if (!object) return new Response('Firmware not found', { status: 404 })
-				const headers = new Headers()
-				object.writeHttpMetadata(headers)
-				headers.set('etag', object.httpEtag)
-				headers.set('content-length', object.size.toString())
-				headers.set('content-type', headers.get('content-type') || 'application/octet-stream')
-				headers.set('content-disposition', `attachment; filename="firmware-v${latest.version}.bin"`)
-				return new Response(object.body, { headers })
+				if (latest.source === 'r2' && env.STORAGE && latest.key) {
+					const object = await env.STORAGE.get(latest.key)
+					if (!object) return new Response('Firmware not found', { status: 404 })
+					const headers = new Headers()
+					object.writeHttpMetadata(headers)
+					headers.set('etag', object.httpEtag)
+					headers.set('content-length', object.size.toString())
+					headers.set('content-type', headers.get('content-type') || 'application/octet-stream')
+					headers.set('content-disposition', `attachment; filename="firmware-v${latest.version}.bin"`)
+					return new Response(object.body, { headers })
+				}
+				const row = await env.DB.prepare(
+					'SELECT content, size, sha256 FROM firmware_releases WHERE device = ? AND version = ?',
+				).bind(device, latest.version).first<{ content: number[]; size: number; sha256: string }>()
+				if (!row) return new Response('Firmware not found', { status: 404 })
+				const content = new Uint8Array(row.content)
+				if (content.byteLength !== row.size) {
+					return new Response('Firmware content is corrupt', { status: 500 })
+				}
+				return new Response(content, {
+					headers: {
+						'content-disposition': `attachment; filename="firmware-v${latest.version}.bin"`,
+						'content-length': String(row.size),
+						'content-type': 'application/octet-stream',
+						'etag': `"${row.sha256}"`,
+					},
+				})
 			}
 
 			default: {
@@ -392,4 +448,9 @@ function secureTokenEquals(providedToken: string, configuredToken: string): bool
 		diff |= configuredToken.charCodeAt(i) ^ providedToken.charCodeAt(i)
 	}
 	return diff === 0
+}
+
+async function sha256Hex(content: ArrayBuffer): Promise<string> {
+	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', content))
+	return [...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }

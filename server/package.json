@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test:emulator": "node scripts/emulate-device.mjs"
+    "test:emulator": "node scripts/emulate-device.mjs",
+    "test:dictation": "CHAT_STICK_DICTATION=1 node scripts/emulate-device.mjs"
   },
   "dependencies": {
     "mimetext": "^3.0.28",

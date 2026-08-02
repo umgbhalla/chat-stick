@@ -445,7 +445,7 @@ bool LiveSessionService::pingServer() {
  */
 bool LiveSessionService::sendStart(bool transcriptOnly) {
   return _ws.send(transcriptOnly
-                      ? "{\"type\":\"start\",\"transcript_only\":true}"
+                      ? "{\"type\":\"dictation_start\"}"
                       : "{\"type\":\"start\"}");
 }
 

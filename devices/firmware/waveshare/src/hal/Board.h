@@ -26,6 +26,9 @@ bool buttonAIsPressed();
 /// Whether button B is currently pressed.
 bool buttonBIsPressed();
 
+/// Consume the next completed touchscreen gesture.
+TouchGesture consumeTouchGesture();
+
 /**
  * @brief Set display backlight brightness.
  * @param brightness Backlight level.

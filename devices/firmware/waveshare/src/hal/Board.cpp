@@ -26,6 +26,15 @@ bool pwrPressed = false;
 unsigned long pwrPulseUntilMs = 0;
 /// Timestamp of the last PMU IRQ poll.
 unsigned long lastPmuPollMs = 0;
+/// Touch state retained until release so one completed gesture can be emitted.
+bool touchReady = false;
+bool touchWasDown = false;
+int touchStartX = 0;
+int touchStartY = 0;
+int touchLastX = 0;
+int touchLastY = 0;
+unsigned long lastTouchPollMs = 0;
+TouchGesture pendingTouchGesture = TouchGesture::None;
 /// Last brightness written to the display.
 uint8_t currentBrightness = DEFAULT_BRIGHTNESS;
 const DeviceCapabilities kCapabilities = {.externalSpeakerSwitch = false,
@@ -40,6 +49,21 @@ const DeviceCapabilities kCapabilities = {.externalSpeakerSwitch = false,
                                               SHOW_BOOT_LOG_ON_DISPLAY,
                                           .debugDisplay =
                                               SHOW_DEBUG_TEXT_ON_DISPLAY};
+
+constexpr int magnitude(int value) { return value < 0 ? -value : value; }
+
+constexpr TouchGesture classifyTouchGesture(int dx, int dy) {
+  if (magnitude(dy) >= 40 && magnitude(dy) > magnitude(dx)) {
+    return dy < 0 ? TouchGesture::SwipeUp : TouchGesture::SwipeDown;
+  }
+  return magnitude(dx) < 40 && magnitude(dy) < 40 ? TouchGesture::Tap
+                                                   : TouchGesture::None;
+}
+
+static_assert(classifyTouchGesture(2, -60) == TouchGesture::SwipeUp);
+static_assert(classifyTouchGesture(-3, 55) == TouchGesture::SwipeDown);
+static_assert(classifyTouchGesture(5, 4) == TouchGesture::Tap);
+static_assert(classifyTouchGesture(50, 5) == TouchGesture::None);
 
 /**
  * @brief Enable PMU ADC channels used for power telemetry.
@@ -89,6 +113,56 @@ void pollPmuButton() {
   }
   pmu.clearIrqStatus();
 }
+
+bool readTouchPoint(int &x, int &y) {
+  Wire.beginTransmission(TOUCH_I2C_ADDRESS);
+  Wire.write(0x02);
+  if (Wire.endTransmission() != 0 ||
+      Wire.requestFrom(TOUCH_I2C_ADDRESS, static_cast<uint8_t>(5)) != 5) {
+    return false;
+  }
+
+  const uint8_t points = Wire.read() & 0x0f;
+  const uint8_t xHigh = Wire.read();
+  const uint8_t xLow = Wire.read();
+  const uint8_t yHigh = Wire.read();
+  const uint8_t yLow = Wire.read();
+  if (points == 0) {
+    return false;
+  }
+
+  x = ((xHigh & 0x0f) << 8) | xLow;
+  y = ((yHigh & 0x0f) << 8) | yLow;
+  return true;
+}
+
+void pollTouch() {
+  const unsigned long now = millis();
+  if (!touchReady || now - lastTouchPollMs < 15) {
+    return;
+  }
+  lastTouchPollMs = now;
+  if (!touchWasDown && digitalRead(TOUCH_INT_PIN) == HIGH) {
+    return;
+  }
+
+  int x = touchLastX;
+  int y = touchLastY;
+  const bool down = readTouchPoint(x, y);
+  if (down) {
+    if (!touchWasDown) {
+      touchStartX = x;
+      touchStartY = y;
+    }
+    touchLastX = x;
+    touchLastY = y;
+  } else if (touchWasDown && pendingTouchGesture == TouchGesture::None) {
+    const int dx = touchLastX - touchStartX;
+    const int dy = touchLastY - touchStartY;
+    pendingTouchGesture = classifyTouchGesture(dx, dy);
+  }
+  touchWasDown = down;
+}
 } // namespace
 
 namespace Board {
@@ -105,6 +179,11 @@ bool init() {
 
   Wire.begin(BOARD_I2C_SDA_PIN, BOARD_I2C_SCL_PIN);
   Wire.setClock(400000);
+
+  pinMode(TOUCH_INT_PIN, INPUT_PULLUP);
+  Wire.beginTransmission(TOUCH_I2C_ADDRESS);
+  touchReady = Wire.endTransmission() == 0;
+  Log::client("Board", "FT3168 touch %s", touchReady ? "online" : "not found");
 
   pmuReady = pmu.begin(Wire, AXP2101_SLAVE_ADDRESS, BOARD_I2C_SDA_PIN,
                        BOARD_I2C_SCL_PIN);
@@ -129,7 +208,10 @@ bool init() {
 /**
  * @brief Service board-level background polling.
  */
-void update() { pollPmuButton(); }
+void update() {
+  pollPmuButton();
+  pollTouch();
+}
 
 /**
  * @brief Access the shared display driver.
@@ -148,6 +230,12 @@ bool buttonAIsPressed() { return digitalRead(BUTTON_A_PIN) == LOW; }
  * @return True when the button is pressed or within a pulse window.
  */
 bool buttonBIsPressed() { return pwrPressed || millis() < pwrPulseUntilMs; }
+
+TouchGesture consumeTouchGesture() {
+  const TouchGesture gesture = pendingTouchGesture;
+  pendingTouchGesture = TouchGesture::None;
+  return gesture;
+}
 
 /**
  * @brief Apply display brightness and cache the requested value.
@@ -244,6 +332,8 @@ LightSleepWakeReason enterLightSleep(unsigned long wakeIntervalMs) {
   if (BUTTON_B_PIN != GPIO_NUM_NC) {
     gpio_wakeup_enable(BUTTON_B_PIN, GPIO_INTR_LOW_LEVEL);
   }
+  gpio_wakeup_enable(static_cast<gpio_num_t>(TOUCH_INT_PIN),
+                     GPIO_INTR_LOW_LEVEL);
   esp_sleep_enable_gpio_wakeup();
   esp_sleep_enable_timer_wakeup(wakeIntervalMs * 1000ULL);
 

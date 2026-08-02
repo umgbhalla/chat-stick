@@ -20,7 +20,7 @@ interface Env {
 type StoredMessage = { role?: string; content?: unknown }
 type AudioContent = {
 	type: 'input_audio'
-	input_audio: { data: string; format: 'pcm16' }
+	input_audio: { data: string; format: 'wav' }
 }
 type ToolCall = {
 	id: string
@@ -51,8 +51,9 @@ type StreamChunk = {
 }
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
+const OPENROUTER_TRANSCRIPTION_URL = 'https://openrouter.ai/api/v1/audio/transcriptions'
 const DEFAULT_MODEL = 'openai/gpt-audio'
-const DEFAULT_TRANSCRIPTION_MODEL = 'openai/gpt-audio-mini'
+const DEFAULT_TRANSCRIPTION_MODEL = 'openai/gpt-4o-transcribe'
 const DEFAULT_VOICE = 'alloy'
 const DEVICE_ID_FALLBACK = 'waveshare-amoled18-live'
 const MIN_TURN_BYTES = 6400
@@ -159,9 +160,6 @@ export class LiveSession {
 	}
 
 	async fetch(request: Request): Promise<Response> {
-		if (!this.env.OPENROUTER_API_KEY) {
-			return new Response('OPENROUTER_API_KEY is missing', { status: 503 })
-		}
 		const url = new URL(request.url)
 		this.deviceId = url.searchParams.get('device_id') || DEVICE_ID_FALLBACK
 		this.chatId = url.searchParams.get('chat_id') || crypto.randomUUID()
@@ -190,11 +188,12 @@ export class LiveSession {
 		}
 
 		const message = JSON.parse(data) as Record<string, unknown>
-		if (message.type === 'start') {
+		if (message.type === 'start' || message.type === 'dictation_start') {
 			this.cancelActiveTurn()
 			this.send({ type: 'drop_audio' })
 			this.recording = true
-			this.transcriptOnlyTurn = message.transcript_only === true
+			this.transcriptOnlyTurn =
+				message.type === 'dictation_start' || message.transcript_only === true
 			this.audioChunks = []
 			this.audioBytes = 0
 			return
@@ -207,10 +206,10 @@ export class LiveSession {
 				this.send({ type: 'ignore_audio', reason: 'too_short', bytes: this.audioBytes })
 				return
 			}
-			const pcm24k = resample16kTo24k(concatBuffers(this.audioChunks, this.audioBytes))
+			const wav16k = pcm16ToWav(concatBuffers(this.audioChunks, this.audioBytes))
 			this.audioChunks = []
 			this.audioBytes = 0
-			await this.runTurn({ audio: bufferToBase64(pcm24k) }, transcriptOnly)
+			await this.runTurn({ audio: bufferToBase64(wav16k) }, transcriptOnly)
 			return
 		}
 		if (message.type === 'text' && typeof message.content === 'string' && message.content.trim()) {
@@ -235,6 +234,26 @@ export class LiveSession {
 		this.activeRequest = controller
 		this.responseActive = true
 
+		if (transcriptOnly) {
+			try {
+				const text = input.audio
+					? await this.transcribeAudio(input.audio, controller.signal)
+					: (input.text || '')
+				if (text && this.turnSerial === turnId) {
+					this.send({ type: 'transcript', source: 'dictation', text })
+				}
+			} catch (error) {
+				if (!isAbortError(error) && this.turnSerial === turnId) throw error
+			} finally {
+				if (this.turnSerial === turnId) {
+					this.activeRequest = null
+					this.responseActive = false
+					this.send({ type: 'turn_complete' })
+				}
+			}
+			return
+		}
+
 		let userText = input.text || ''
 		if (userText) this.send({ type: 'transcript', source: 'user', text: userText })
 
@@ -254,10 +273,6 @@ export class LiveSession {
 			: Promise.resolve(userText)
 
 		try {
-			if (transcriptOnly) {
-				await transcription
-				return
-			}
 			const messages = await this.buildMessages(input)
 			const assistantText = await this.completeWithTools(messages, controller.signal)
 			await transcription
@@ -300,7 +315,7 @@ export class LiveSession {
 		if (input.audio) {
 			messages.push({
 				role: 'user',
-				content: [{ type: 'input_audio', input_audio: { data: input.audio, format: 'pcm16' } }],
+				content: [{ type: 'input_audio', input_audio: { data: input.audio, format: 'wav' } }],
 			})
 		} else {
 			messages.push({ role: 'user', content: input.text || '' })
@@ -384,31 +399,18 @@ export class LiveSession {
 	}
 
 	private async transcribeAudio(audio: string, signal: AbortSignal): Promise<string> {
-		const response = await fetch(OPENROUTER_URL, {
+		const response = await fetch(OPENROUTER_TRANSCRIPTION_URL, {
 			method: 'POST',
 			headers: this.openRouterHeaders(),
 			body: JSON.stringify({
 				model: this.env.OPENROUTER_TRANSCRIPTION_MODEL || DEFAULT_TRANSCRIPTION_MODEL,
-				messages: [
-					{ role: 'system', content: 'Transcribe the user audio exactly. Return only the transcript.' },
-					{
-						role: 'user',
-						content: [{ type: 'input_audio', input_audio: { data: audio, format: 'pcm16' } }],
-					},
-				],
-				modalities: ['text'],
-				max_tokens: 300,
-				stream: false,
+				input_audio: { data: audio, format: 'wav' },
 			}),
 			signal,
 		})
 		if (!response.ok) throw new Error(`transcription HTTP ${response.status}: ${await response.text()}`)
-		const result = await response.json() as {
-			choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>
-		}
-		const content = result.choices?.[0]?.message?.content
-		if (typeof content === 'string') return content.trim()
-		return (content || []).map((part) => part.text || '').join('').trim()
+		const result = await response.json() as { text?: string }
+		return result.text?.trim() || ''
 	}
 
 	private openRouterHeaders(): HeadersInit {
@@ -577,17 +579,27 @@ function concatBuffers(chunks: ArrayBuffer[], length: number): ArrayBuffer {
 	return output.buffer
 }
 
-function resample16kTo24k(pcm: ArrayBuffer): ArrayBuffer {
-	const input = new Int16Array(pcm)
-	const output = new Int16Array(Math.floor(input.length * 1.5))
-	for (let i = 0; i < output.length; i++) {
-		const position = i * 2 / 3
-		const left = Math.floor(position)
-		const mix = position - left
-		const right = Math.min(left + 1, input.length - 1)
-		output[i] = Math.round(input[left] * (1 - mix) + input[right] * mix)
+function pcm16ToWav(pcm: ArrayBuffer): ArrayBuffer {
+	const wav = new ArrayBuffer(44 + pcm.byteLength)
+	const view = new DataView(wav)
+	const ascii = (offset: number, value: string) => {
+		for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i))
 	}
-	return output.buffer
+	ascii(0, 'RIFF')
+	view.setUint32(4, 36 + pcm.byteLength, true)
+	ascii(8, 'WAVE')
+	ascii(12, 'fmt ')
+	view.setUint32(16, 16, true)
+	view.setUint16(20, 1, true)
+	view.setUint16(22, 1, true)
+	view.setUint32(24, 16_000, true)
+	view.setUint32(28, 32_000, true)
+	view.setUint16(32, 2, true)
+	view.setUint16(34, 16, true)
+	ascii(36, 'data')
+	view.setUint32(40, pcm.byteLength, true)
+	new Uint8Array(wav, 44).set(new Uint8Array(pcm))
+	return wav
 }
 
 function bufferToBase64(buffer: ArrayBuffer): string {

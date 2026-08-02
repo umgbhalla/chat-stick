@@ -11,6 +11,7 @@ void update();
 M5GFX &display();
 bool buttonAIsPressed();
 bool buttonBIsPressed();
+TouchGesture consumeTouchGesture();
 void setDisplayBrightness(uint8_t brightness);
 uint8_t displayBrightness();
 void setAudioAmpEnabled(bool enabled);

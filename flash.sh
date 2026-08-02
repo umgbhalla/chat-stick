@@ -2,7 +2,7 @@
 # Build and flash firmware to a USB-connected device.
 #
 # Usage:
-#   ./flash.sh [m5-stick|waveshare] [--monitor] [--port /dev/cu.usbmodem101]
+#   ./flash.sh [m5-stick|waveshare] [--debug] [--monitor] [--port /dev/cu.usbmodem101]
 #   PORT=/dev/cu.usbmodem101 ./flash.sh waveshare
 # Pass --monitor to also open the serial monitor after flashing.
 set -euo pipefail
@@ -12,19 +12,23 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 DEVICE="${FIRMWARE_DEVICE:-m5-stick}"
 PORT="${FIRMWARE_PORT:-${PORT:-}}"
 MONITOR=false
+DEBUG=false
 PIO_BIN="${PIO_BIN:-$HOME/.platformio/penv/bin/pio}"
 if [[ ! -x "$PIO_BIN" ]]; then
   PIO_BIN=$(command -v pio)
 fi
 
 usage() {
-  echo "Usage: $0 [m5-stick|waveshare] [--monitor] [--port /dev/cu.usbmodem101]" >&2
+  echo "Usage: $0 [m5-stick|waveshare] [--debug] [--monitor] [--port /dev/cu.usbmodem101]" >&2
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --monitor)
       MONITOR=true
+      ;;
+    --debug)
+      DEBUG=true
       ;;
     --device)
       shift
@@ -60,6 +64,18 @@ if [[ ! -d "$FIRMWARE_DIR" ]]; then
   exit 1
 fi
 
+PIO_ENV_ARGS=()
+if [[ "$DEVICE" == "waveshare" ]]; then
+  PIO_ENV="waveshare-esp32-s3-touch-amoled-1_8"
+  if $DEBUG; then
+    PIO_ENV+="-debug"
+  fi
+  PIO_ENV_ARGS=(-e "$PIO_ENV")
+elif $DEBUG; then
+  echo "Error: --debug is only available for waveshare." >&2
+  exit 1
+fi
+
 if [[ -z "$PORT" ]]; then
   shopt -s nullglob
   PORT_CANDIDATES=(/dev/cu.usbmodem* /dev/cu.SLAB_USBtoUART* /dev/cu.wchusbserial*)
@@ -84,7 +100,7 @@ if [[ -z "$PORT" ]]; then
 fi
 
 echo "Using $PORT for $DEVICE"
-(cd "$FIRMWARE_DIR" && "$PIO_BIN" run -t upload --upload-port "$PORT")
+(cd "$FIRMWARE_DIR" && "$PIO_BIN" run "${PIO_ENV_ARGS[@]}" -t upload --upload-port "$PORT")
 
 if $MONITOR; then
   (cd "$FIRMWARE_DIR" && "$PIO_BIN" device monitor --port "$PORT")

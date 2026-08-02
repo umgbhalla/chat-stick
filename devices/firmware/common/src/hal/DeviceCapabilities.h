@@ -35,6 +35,14 @@ struct DeviceCapabilities {
   bool debugDisplay = false;
 };
 
+/// Completed touch gestures exposed by boards with a touch controller.
+enum class TouchGesture {
+  None,
+  Tap,
+  SwipeUp,
+  SwipeDown,
+};
+
 /**
  * @brief Wake reasons returned after a light-sleep interval.
  */

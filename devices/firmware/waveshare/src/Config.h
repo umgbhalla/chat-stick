@@ -70,7 +70,7 @@ constexpr unsigned long WIFI_CONNECT_POLL_MS = 250;
 // ============= Device =============
 constexpr const char *FIRMWARE_DEVICE = "waveshare";
 constexpr const char *DEVICE_ID = "waveshare-amoled18-live";
-constexpr int FIRMWARE_VERSION = 12;
+constexpr int FIRMWARE_VERSION = 15;
 
 // ============= Audio =============
 constexpr int MIC_SAMPLE_RATE = 16000;  // 16 kHz input (Gemini Live API)
@@ -104,6 +104,8 @@ constexpr int LCD_CS_PIN = 12;
 
 constexpr int BOARD_I2C_SDA_PIN = 15;
 constexpr int BOARD_I2C_SCL_PIN = 14;
+constexpr int TOUCH_INT_PIN = 21;
+constexpr uint8_t TOUCH_I2C_ADDRESS = 0x38;
 
 constexpr gpio_num_t BUTTON_A_PIN = GPIO_NUM_0; // BOOT, active low
 // PWR is read through AXP2101 IRQs. On this board AXP_IRQ is wired to the

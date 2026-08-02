@@ -140,6 +140,7 @@ struct FirmwareUpdateInfo {
 
   /// Download URL for the OTA payload.
   String downloadUrl;
+
 };
 
 /**

@@ -17,7 +17,3 @@ binding = "DB"
 database_name = "chat-stick-umang"
 database_id = "1bf28e4c-2151-49cf-b2e3-98d693385fc9"
 migrations_dir = "migrations"
-
-[[r2_buckets]]
-binding = "STORAGE"
-bucket_name = "chat-stick-umang-assets"

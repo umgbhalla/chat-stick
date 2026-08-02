@@ -7,6 +7,7 @@ void SettingsStore::init() {
   _volume = DEFAULT_VOLUME;
   _chatId = "";
   _useExternalSpeaker = false;
+  _bleKeyboardEnabled = false;
   _externalSpeakerGain = kDefaultExternalGain;
   _voice = kDefaultVoice;
   _serverEndpointIndex = 0;
@@ -25,6 +26,7 @@ void SettingsStore::init() {
   _volume = constrain(_prefs.getUChar(kVolumeKey, DEFAULT_VOLUME), 0, 255);
   _chatId = _prefs.getString(kChatIdKey, "");
   _useExternalSpeaker = _prefs.getBool(kExternalSpeakerKey, false);
+  _bleKeyboardEnabled = _prefs.getBool(kBleKeyboardKey, false);
   _externalSpeakerGain = constrain(
       static_cast<int>(_prefs.getUChar(kExternalGainKey, kDefaultExternalGain)),
       kMinExternalGain, kMaxExternalGain);
@@ -88,6 +90,13 @@ void SettingsStore::setUseExternalSpeaker(bool enabled) {
   }
 }
 
+void SettingsStore::setBleKeyboardEnabled(bool enabled) {
+  _bleKeyboardEnabled = enabled;
+  if (_ready) {
+    _prefs.putBool(kBleKeyboardKey, _bleKeyboardEnabled);
+  }
+}
+
 void SettingsStore::setExternalSpeakerGain(int gain) {
   _externalSpeakerGain = constrain(gain, kMinExternalGain, kMaxExternalGain);
   if (_ready) {
@@ -143,6 +152,7 @@ void SettingsStore::reset() {
   _volume = DEFAULT_VOLUME;
   _chatId = "";
   _useExternalSpeaker = false;
+  _bleKeyboardEnabled = false;
   _externalSpeakerGain = kDefaultExternalGain;
   _voice = kDefaultVoice;
   _serverEndpointIndex = 0;

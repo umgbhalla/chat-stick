@@ -27,6 +27,7 @@ const char *deepSleepWakeReasonName(DeepSleepWakeReason reason) {
     return "other";
   }
 }
+
 } // namespace
 
 void AppController::setup() {
@@ -70,6 +71,11 @@ void AppController::setup() {
 
   _powerManager.setSavedBrightness(_settings.brightness());
   configureCallbacks();
+
+  if (Board::capabilities().bleKeyboard &&
+      _settings.bleKeyboardEnabled()) {
+    _bleKeyboard.enable();
+  }
 
   _wifi.init();
 
@@ -203,8 +209,20 @@ void AppController::setup() {
   };
   callbacks.onTranscript = [this, applyPendingTurnReset](
                                const String &source, const String &text) {
+    const bool keyboardTranscript =
+        source == "dictation" ||
+        (source == "user" && _dictationOnlyTurn);
+    if (keyboardTranscript) {
+      if (_bleKeyboardMode) {
+        _lastDictationText = text;
+        _showLastDictation = !text.isEmpty();
+        resetBodyPage();
+        _bleKeyboard.queueText(text);
+        _screenDirty = true;
+      }
+      return;
+    }
     if (source == "user") {
-      _bleKeyboard.queueText(text);
       return;
     }
     if (source != "model") {
@@ -351,6 +369,7 @@ void AppController::setup() {
 
 void AppController::loop() {
   Board::update();
+  handleTouch();
 
   _bleKeyboard.poll();
   const uint32_t bleStateVersion = _bleKeyboard.stateVersion();
@@ -762,6 +781,45 @@ void AppController::clearButtonEvents() {
   _buttonB.clearEvents();
 }
 
+void AppController::handleTouch() {
+  const TouchGesture gesture = Board::consumeTouchGesture();
+  if (gesture == TouchGesture::None) {
+    return;
+  }
+
+  const bool wakeOnly = _powerManager.isInterruptible();
+  _powerManager.registerActivity();
+  if (wakeOnly) {
+    _screenDirty = true;
+    return;
+  }
+  if (_appRegion != AppRegion::Chat || !_bleKeyboardMode ||
+      _appState != AppState::Ready || _lastDictationText.isEmpty()) {
+    return;
+  }
+
+  if (gesture == TouchGesture::Tap) {
+    if (!_showLastDictation) {
+      _showLastDictation = true;
+      resetBodyPage();
+      _screenDirty = true;
+    }
+    return;
+  }
+
+  if (!_showLastDictation) {
+    return;
+  }
+  const int pageCount = currentBodyPageCount();
+  if (gesture == TouchGesture::SwipeUp && _bodyPageIndex + 1 < pageCount) {
+    _bodyPageIndex++;
+    _screenDirty = true;
+  } else if (gesture == TouchGesture::SwipeDown && _bodyPageIndex > 0) {
+    _bodyPageIndex--;
+    _screenDirty = true;
+  }
+}
+
 void AppController::handleButtons() {
   const unsigned long now = millis();
   _buttonA.update(Board::buttonAIsPressed(), now);
@@ -859,6 +917,12 @@ void AppController::handleChatButtons() {
   if (_buttonB.consumeClick()) {
     _powerManager.registerActivity();
     completeToolTextReveal();
+    if (_showLastDictation) {
+      _showLastDictation = false;
+      resetBodyPage();
+      _screenDirty = true;
+      return;
+    }
     const int pageCount = currentBodyPageCount();
     if (pageCount > 1) {
       _bodyPageIndex = (_bodyPageIndex + 1) % pageCount;
@@ -1024,11 +1088,25 @@ void AppController::selectCurrentMenuItem() {
     }
     if (_menuSelection == 2) {
       if (_bleKeyboard.enabled()) {
+        _bleKeyboardMode = false;
+        _showLastDictation = false;
         _bleKeyboard.disable();
+        _settings.setBleKeyboardEnabled(false);
       } else {
-        _bleKeyboard.enable();
+        _settings.setBleKeyboardEnabled(_bleKeyboard.enable());
       }
       _screenDirty = true;
+      return;
+    }
+    if (_menuSelection == 3 && _bleKeyboard.connected()) {
+      _bleKeyboardMode = !_bleKeyboardMode;
+      _showLastDictation = false;
+      resetBodyPage();
+      _screenDirty = true;
+      return;
+    }
+    if (_menuSelection == 4 && _bleKeyboard.connected()) {
+      _bleKeyboard.queueText("Chat Stick keyboard works");
     }
     return;
 
@@ -1071,7 +1149,7 @@ int AppController::menuItemCount() const {
     return 4 + (Board::capabilities().bleKeyboard ? 1 : 0) +
            (Board::capabilities().externalSpeakerSwitch ? 1 : 0);
   case MenuState::BleKeyboard:
-    return 4;
+    return 6;
   case MenuState::ResumeChat:
     return _historyCount > 0 ? 1 + _historyCount : 2;
   case MenuState::Updates:
@@ -1164,12 +1242,19 @@ String AppController::menuItemLabel(int index) const {
       return _bleKeyboard.enabled() ? "Status: advertising" : "Status: off";
     }
     if (index == 2) {
-      return _bleKeyboard.enabled() ? "Stop keyboard" : "Start pairing";
+      return _bleKeyboard.enabled() ? "Stop Bluetooth" : "Start Bluetooth";
     }
     if (index == 3) {
-      return _bleKeyboard.enabled() && !_bleKeyboard.connected()
-                 ? "PIN: " + String(_bleKeyboard.pairingCode())
-                 : "Pair: Chat Stick Keyboard";
+      if (!_bleKeyboard.connected()) {
+        return "Mode: pair first";
+      }
+      return _bleKeyboardMode ? "Mode: keyboard" : "Mode: AI chat";
+    }
+    if (index == 4) {
+      return _bleKeyboard.connected() ? "Type test" : "Type test: connect first";
+    }
+    if (index == 5) {
+      return "Pair: Chat Stick Keyboard";
     }
     return "";
 
@@ -1516,7 +1601,7 @@ void AppController::startRecording() {
     Log::client("Recording", "start rejected: menu open");
     return;
   }
-  if (_bleKeyboard.enabled() && !_bleKeyboard.connected()) {
+  if (_bleKeyboardMode && !_bleKeyboard.connected()) {
     Log::client("Recording", "dictation rejected: BLE host disconnected");
     setAppState(AppState::Ready, "Pair keyboard first");
     return;
@@ -1582,7 +1667,7 @@ bool AppController::commitRecording() {
     return true;
   }
 
-  const bool dictationOnly = _bleKeyboard.enabled();
+  const bool dictationOnly = _bleKeyboardMode;
   if (!_live.sendStart(dictationOnly)) {
     Log::client("Recording", "start send failed");
     setDebugText("DBG start send fail");
@@ -1918,6 +2003,20 @@ DisplayState AppController::buildDisplayState() const {
   state.imagePresent = _imagePresent;
   state.pageIndex = _bodyPageIndex;
   state.pageCount = currentBodyPageCount();
+  const bool transcriptVisible =
+      _appRegion == AppRegion::Chat && _appState == AppState::Ready &&
+      _bleKeyboardMode && _showLastDictation && !_lastDictationText.isEmpty();
+  if (transcriptVisible) {
+    state.footerLeft = state.pageCount > 1 ? "Swipe" : "Transcript";
+    state.footerRight =
+        state.pageCount > 1
+            ? String(constrain(state.pageIndex + 1, 1, state.pageCount)) + "/" +
+                  String(state.pageCount)
+            : String("B back");
+  } else if (_appRegion == AppRegion::Chat && _appState == AppState::Ready &&
+             _bleKeyboardMode && !_lastDictationText.isEmpty()) {
+    state.footerLeft = "Tap last transcript";
+  }
   if (Board::capabilities().debugDisplay && !_debugText.isEmpty() &&
       _appRegion == AppRegion::Chat) {
     state.footerLeft = _debugText;
@@ -1951,6 +2050,11 @@ String AppController::buildBodyText() const {
     return _bootLog.isEmpty() ? String("Starting...") : _bootLog;
   }
 
+  if (_appRegion == AppRegion::Chat && _appState == AppState::Ready &&
+      _bleKeyboardMode && _showLastDictation && !_lastDictationText.isEmpty()) {
+    return _lastDictationText;
+  }
+
   if (!_toolText.isEmpty()) {
     return _toolText;
   }
@@ -1976,7 +2080,7 @@ String AppController::buildBodyText() const {
     return _statusText.isEmpty() ? String("Starting...") : _statusText;
 
   case AppState::Ready:
-    if (_bleKeyboard.enabled()) {
+    if (_bleKeyboardMode) {
       return _bleKeyboard.connected()
                  ? "Keyboard connected. Focus a text field, then hold the "
                    "talk button and speak."
@@ -1986,7 +2090,7 @@ String AppController::buildBodyText() const {
     return "Ready. Hold the talk button and speak.";
 
   case AppState::Recording:
-    if (_dictationOnlyTurn || _bleKeyboard.enabled()) {
+    if (_dictationOnlyTurn || _bleKeyboardMode) {
       return "Listening for dictation...";
     }
     return "Listening... Release the talk button to send.";

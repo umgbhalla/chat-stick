@@ -23,6 +23,9 @@ public:
   /// Whether external speaker output is enabled.
   bool useExternalSpeaker() const { return _useExternalSpeaker; }
 
+  /// Whether the BLE keyboard service should reconnect after reboot.
+  bool bleKeyboardEnabled() const { return _bleKeyboardEnabled; }
+
   /// Current external speaker gain.
   int externalSpeakerGain() const { return _externalSpeakerGain; }
 
@@ -69,6 +72,9 @@ public:
    * @param enabled True to route audio to the external speaker.
    */
   void setUseExternalSpeaker(bool enabled);
+
+  /// Persist whether the BLE keyboard service should run after reboot.
+  void setBleKeyboardEnabled(bool enabled);
 
   /**
    * @brief Set and persist external speaker gain.
@@ -129,6 +135,9 @@ private:
   /// Cached external speaker routing flag.
   bool _useExternalSpeaker = false;
 
+  /// Cached BLE keyboard service flag; transcript keyboard mode remains opt-in.
+  bool _bleKeyboardEnabled = false;
+
   /// Cached external speaker gain.
   int _externalSpeakerGain = kDefaultExternalGain;
 
@@ -164,6 +173,9 @@ private:
 
   /// Preferences key for external speaker routing.
   static constexpr const char *kExternalSpeakerKey = "ext_spk";
+
+  /// Preferences key for the BLE keyboard service toggle.
+  static constexpr const char *kBleKeyboardKey = "ble_keyboard";
 
   /// Preferences key for external speaker gain.
   static constexpr const char *kExternalGainKey = "ext_gain";
