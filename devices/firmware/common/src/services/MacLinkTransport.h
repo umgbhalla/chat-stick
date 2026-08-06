@@ -55,6 +55,7 @@ private:
   MacLinkProtocol::CallbackInbox _callbacks;
   MacLinkProtocol::CaptureInbox _capture;
   MacLinkProtocol::OwnerState _owner;
+  MacLinkProtocol::BootstrapState _bootstrap;
   uint8_t _token[MacLinkProtocol::kTokenSize] = {};
   uint8_t _handshake[MacLinkProtocol::kHandshakeRequestSize] = {};
   uint8_t _handshakeResponse[MacLinkProtocol::kHandshakeResponseSize] = {};
@@ -65,7 +66,6 @@ private:
   mutable portMUX_TYPE _inboxMux = portMUX_INITIALIZER_UNLOCKED;
   bool _initialized = false;
   bool _tcpListening = false;
-  bool _bootstrapDirty = true;
   const char *_lastError = "";
 
   void rotateToken();

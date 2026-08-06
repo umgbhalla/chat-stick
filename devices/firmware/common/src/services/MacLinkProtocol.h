@@ -87,6 +87,7 @@ struct CallbackInbox {
   uint32_t securityEpoch = 0;
   uint32_t securityLossEpoch = 0;
   uint32_t eventEpoch = 0;
+  uint32_t eventSubscribeEpoch = 0;
   uint32_t eventLossEpoch = 0;
   uint32_t audioEpoch = 0;
   uint32_t audioLossEpoch = 0;
@@ -131,6 +132,20 @@ struct OwnerAction {
   IoTarget target = IoTarget::None;
   const uint8_t *bytes = nullptr;
   size_t size = 0;
+};
+
+class BootstrapState {
+public:
+  void applyCallbacks(const CallbackInbox &callbacks);
+  void markDirty() { _dirty = true; }
+  bool pending(bool secured, bool eventSubscribed) const {
+    return _dirty && secured && eventSubscribed;
+  }
+  void completeNotify(bool accepted) { _dirty = !accepted; }
+
+private:
+  uint32_t _seenEventSubscribeEpoch = 0;
+  bool _dirty = true;
 };
 
 void publishBleConnected(CallbackInbox &inbox);

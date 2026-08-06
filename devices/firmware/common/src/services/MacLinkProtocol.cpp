@@ -98,7 +98,9 @@ void publishSubscription(CallbackInbox &inbox, Subscription subscription,
   if (subscription == Subscription::Events) {
     inbox.eventSubscribed = subscribed;
     inbox.eventEpoch = epoch;
-    if (!subscribed) {
+    if (subscribed) {
+      inbox.eventSubscribeEpoch = epoch;
+    } else {
       inbox.eventLossEpoch = epoch;
     }
   } else {
@@ -118,6 +120,14 @@ void publishSelection(CallbackInbox &inbox, Transport transport) {
 void publishNotifyResult(CallbackInbox &inbox, bool accepted) {
   inbox.notifyAccepted = accepted;
   inbox.notifyEpoch = nextEpoch(inbox);
+}
+
+void BootstrapState::applyCallbacks(const CallbackInbox &callbacks) {
+  if (callbacks.eventSubscribeEpoch == _seenEventSubscribeEpoch) {
+    return;
+  }
+  _seenEventSubscribeEpoch = callbacks.eventSubscribeEpoch;
+  _dirty = true;
 }
 
 bool admitStart(CaptureInbox &inbox, const OwnerView &owner,
@@ -241,6 +251,7 @@ void OwnerState::teardown(CaptureInbox &capture, OwnerFailure failure,
   _bleLogicalOffset = 0;
   _sessionActive = false;
   _activeTransport = Transport::None;
+  _tcpAuthenticated = false;
   _sessionId = 0;
   _nextAudioSequence = 0;
   _failure = failure;
@@ -353,6 +364,12 @@ void OwnerState::prepareFrame(CaptureInbox &, TxSource source,
 
 OwnerAction OwnerState::nextAction(CaptureInbox &capture,
                                    size_t bleValueSize) {
+  if (_sessionActive && _activeTransport == Transport::WiFi &&
+      capture.terminal == TerminalIntent::Cancel &&
+      capture.cancelReason == 2) {
+    teardown(capture, OwnerFailure::Backpressure, true);
+    return {};
+  }
   if (_txSource == TxSource::None) {
     if (!_sessionActive && capture.startPending &&
         transportAvailable(_selected)) {

@@ -68,7 +68,7 @@ void MacLinkTransport::poll(IPAddress localIp) {
   if (localIp != _localIp) {
     const bool lost = localIp == IPAddress();
     _localIp = localIp;
-    _bootstrapDirty = true;
+    _bootstrap.markDirty();
     if (lost) {
       MacLinkProtocol::OwnerFailure failure;
       portENTER_CRITICAL(&_inboxMux);
@@ -82,7 +82,7 @@ void MacLinkTransport::poll(IPAddress localIp) {
   }
 
   const MacLinkProtocol::OwnerView state = ownerView();
-  if (state.secured && state.eventSubscribed && _bootstrapDirty &&
+  if (_bootstrap.pending(state.secured, state.eventSubscribed) &&
       publishBootstrap()) {
     return;
   }
@@ -180,7 +180,7 @@ void MacLinkTransport::onBleDisconnected() {
 
 void MacLinkTransport::rotateToken() {
   esp_fill_random(_token, sizeof(_token));
-  _bootstrapDirty = true;
+  _bootstrap.markDirty();
 }
 
 bool MacLinkTransport::publishBootstrap() {
@@ -199,9 +199,9 @@ bool MacLinkTransport::publishBootstrap() {
   if (_events->getLength() != size ||
       std::memcmp(_events->getData(), bootstrap, size) != 0) {
     _lastError = "Mac Link bootstrap value failed";
+    _bootstrap.markDirty();
     return false;
   }
-  _bootstrapDirty = false;
   const MacLinkProtocol::OwnerView state = ownerView();
   if (!state.secured || !state.eventSubscribed) {
     return false;
@@ -219,6 +219,7 @@ bool MacLinkTransport::publishBootstrap() {
   if (!accepted) {
     _lastError = "Mac Link bootstrap notify failed";
   }
+  _bootstrap.completeNotify(accepted);
   return true;
 }
 
@@ -356,10 +357,17 @@ bool MacLinkTransport::performOwnerAction() {
       MacLinkProtocol::bleNotificationValueSize(mtu);
 
   MacLinkProtocol::OwnerAction action;
+  MacLinkProtocol::OwnerFailure failure =
+      MacLinkProtocol::OwnerFailure::None;
   portENTER_CRITICAL(&_inboxMux);
   action = _owner.nextAction(_capture, bleValueSize);
+  if (action.target == MacLinkProtocol::IoTarget::None) {
+    failure = _owner.takeFailure();
+  }
   portEXIT_CRITICAL(&_inboxMux);
   if (action.target == MacLinkProtocol::IoTarget::None) {
+    setFailureError(failure);
+    applyOwnerSideEffects();
     return false;
   }
 
@@ -405,7 +413,7 @@ bool MacLinkTransport::performOwnerAction() {
 
   portENTER_CRITICAL(&_inboxMux);
   _owner.completeAction(_capture, result, completed);
-  const MacLinkProtocol::OwnerFailure failure = _owner.takeFailure();
+  failure = _owner.takeFailure();
   portEXIT_CRITICAL(&_inboxMux);
   if (result == MacLinkProtocol::IoResult::Failed) {
     setFailureError(failure);
@@ -431,6 +439,7 @@ uint32_t MacLinkTransport::ownerVersion() const {
 void MacLinkTransport::applyInboxes() {
   MacLinkProtocol::OwnerFailure failure;
   portENTER_CRITICAL(&_inboxMux);
+  _bootstrap.applyCallbacks(_callbacks);
   _owner.applyCallbacks(_callbacks, _capture);
   failure = _owner.takeFailure();
   portEXIT_CRITICAL(&_inboxMux);

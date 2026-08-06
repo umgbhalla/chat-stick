@@ -88,27 +88,46 @@ void ownerModelChecks() {
   assert(readU32(action.bytes + 12) == 1);
   finish(owner, capture, action);
 
-  // The third retained AUDIO latches exactly one CANCEL and rejects later
-  // AUDIO without allocating a third slot.
+  // Once a blocked Wi-Fi stream retains two AUDIO frames, the third latches
+  // one cancellation. Repeated EAGAIN cannot keep the current AUDIO or the
+  // session alive, and the next recording can use the already-ready BLE link.
   assert(admitAudio(capture, firstPcm, sizeof(firstPcm)));
   assert(admitAudio(capture, secondPcm, sizeof(secondPcm)));
+  action = next(owner, capture);
+  assert(tcpType(action) == FrameType::Audio);
+  owner.completeAction(capture, IoResult::WouldBlock, 0);
+  action = next(owner, capture);
+  assert(tcpType(action) == FrameType::Audio);
+  owner.completeAction(capture, IoResult::WouldBlock, 0);
   assert(!admitAudio(capture, firstPcm, sizeof(firstPcm)));
   assert(capture.audioCount == kMaxPendingAudioFrames);
   assert(capture.terminal == TerminalIntent::Cancel);
   assert(!admitAudio(capture, firstPcm, sizeof(firstPcm)));
   assert(!admitStop(capture));
   action = next(owner, capture);
-  finish(owner, capture, action);
-  action = next(owner, capture);
-  finish(owner, capture, action);
-  action = next(owner, capture);
-  assert(tcpType(action) == FrameType::Cancel);
-  finish(owner, capture, action);
+  assert(action.target == IoTarget::None);
   assert(!owner.view().sessionActive);
+  assert(capture.audioCount == 0);
+  assert(capture.terminal == TerminalIntent::None);
+  assert(owner.takeCloseTcp());
+  assert(owner.takeFailure() == OwnerFailure::Backpressure);
   assert(next(owner, capture).target == IoTarget::None);
+  assert(!owner.takeCloseTcp());
+  assert(owner.takeFailure() == OwnerFailure::None);
+  assert(owner.view().selected == Transport::Bluetooth);
+  assert(admitStart(capture, owner.view(), 78));
+  action = next(owner, capture);
+  assert(action.target == IoTarget::BleEvents);
+  finish(owner, capture, action);
 
   // TCP partial writes and EAGAIN retain the same frame before STOP.
-  assert(admitStart(capture, owner.view(), 78));
+  admitCancel(capture, 1);
+  action = next(owner, capture);
+  finish(owner, capture, action);
+  owner.setTcpAuthenticated(true, capture);
+  publishSelection(callbacks, Transport::WiFi);
+  owner.applyCallbacks(callbacks, capture);
+  assert(admitStart(capture, owner.view(), 79));
   action = next(owner, capture);
   finish(owner, capture, action);
   assert(admitAudio(capture, firstPcm, sizeof(firstPcm)));
@@ -132,7 +151,7 @@ void ownerModelChecks() {
   assert(!owner.view().sessionActive);
   assert(owner.view().selected == Transport::Bluetooth);
   assert(next(owner, capture).target == IoTarget::None);
-  assert(admitStart(capture, owner.view(), 79));
+  assert(admitStart(capture, owner.view(), 80));
   action = next(owner, capture);
   assert(action.target == IoTarget::BleEvents);
   assert(bleType(action) == FrameType::Start);
@@ -207,6 +226,29 @@ void ownerModelChecks() {
   assert(owner.view().selected == Transport::Bluetooth);
   assert(admitStart(capture, owner.view(), 84));
 }
+
+void bootstrapStateChecks() {
+  CallbackInbox callbacks{};
+  BootstrapState bootstrap{};
+
+  bootstrap.applyCallbacks(callbacks);
+  assert(!bootstrap.pending(true, false));
+  publishSubscription(callbacks, Subscription::Events, true);
+  bootstrap.applyCallbacks(callbacks);
+  assert(bootstrap.pending(true, true));
+
+  bootstrap.completeNotify(false);
+  assert(bootstrap.pending(true, true));
+  bootstrap.completeNotify(true);
+  assert(!bootstrap.pending(true, true));
+
+  // A complete unsubscribe/resubscribe between polls retains the positive
+  // edge even though the latest callback state is subscribed again.
+  publishSubscription(callbacks, Subscription::Events, false);
+  publishSubscription(callbacks, Subscription::Events, true);
+  bootstrap.applyCallbacks(callbacks);
+  assert(bootstrap.pending(true, true));
+}
 } // namespace
 
 int main() {
@@ -216,6 +258,7 @@ int main() {
   assert(bleNotificationValueSize(23) == 20);
   assert(bleNotificationValueSize(3) == 0);
   ownerModelChecks();
+  bootstrapStateChecks();
   std::array<uint8_t, kMaxWireFrameSize> wire{};
   const uint8_t text[] = {'h', 'i'};
   const size_t textSize =
