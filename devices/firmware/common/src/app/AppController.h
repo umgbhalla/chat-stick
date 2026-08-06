@@ -10,6 +10,7 @@
 #include "services/SettingsStore.h"
 #include "services/TimerService.h"
 #include "services/WiFiService.h"
+#include "state/InputMode.h"
 #include "state/StateTypes.h"
 #include "ui/TextDisplay.h"
 #include "app/TurnController.h"
@@ -52,6 +53,7 @@ private:
     Home,
     Device,
     BleKeyboard,
+    MacLink,
     ResumeChat,
     Updates,
   };
@@ -168,8 +170,11 @@ private:
   /// Whether the active turn should return transcription without an AI reply.
   bool _dictationOnlyTurn = false;
 
-  /// Whether push-to-talk should type a transcript instead of invoking chat.
-  bool _bleKeyboardMode = false;
+  /// Persisted destination selected for the next push-to-talk session.
+  InputMode _inputMode = InputMode::Chat;
+
+  /// Destination fixed when capture starts so a turn cannot switch routes.
+  InputRoute _recordingRoute = InputRoute::Reject;
 
   /// Most recent completed keyboard dictation, retained for review/resend.
   String _lastDictationText;
@@ -327,6 +332,9 @@ private:
   /// Most recently rendered BLE connection-state generation.
   uint32_t _bleKeyboardStateVersion = 0;
 
+  /// Most recently rendered Mac Link state generation.
+  uint32_t _macLinkStateVersion = 0;
+
   /// Persistent settings store.
   SettingsStore _settings;
 
@@ -386,6 +394,9 @@ private:
 
   /// Enable or disable the network-dependent services.
   void setNetworkEnabled(bool enabled);
+
+  /// Persist and activate the push-to-talk destination.
+  void activateInputMode(InputMode mode);
 
   /// Transition the app state and optionally replace status/error text.
   void setAppState(AppState state, const String &status = "",
@@ -488,6 +499,9 @@ private:
 
   /// Discard an uncommitted local recording press.
   void discardRecording(const String &reason);
+
+  /// Cancel the active recording on the route selected when capture started.
+  void cancelActiveRecording(const String &reason);
 
   /// Store one captured chunk before the recording has committed.
   void bufferPreCommitAudio(const int16_t *data);

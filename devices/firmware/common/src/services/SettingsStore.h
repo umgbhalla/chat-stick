@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include "state/InputMode.h"
 #include "state/Theme.h"
 
 /**
@@ -26,6 +27,9 @@ public:
 
   /// Whether the BLE keyboard service should reconnect after reboot.
   bool bleKeyboardEnabled() const { return _bleKeyboardEnabled; }
+
+  /// Active push-to-talk destination.
+  InputMode inputMode() const { return _inputMode; }
 
   /// Active visual theme.
   ThemeId theme() const { return _theme; }
@@ -79,6 +83,9 @@ public:
 
   /// Persist whether the BLE keyboard service should run after reboot.
   void setBleKeyboardEnabled(bool enabled);
+
+  /// Persist the active push-to-talk destination.
+  void setInputMode(InputMode mode);
 
   /// Set and persist the active visual theme.
   void setTheme(ThemeId theme);
@@ -145,6 +152,9 @@ private:
   /// Cached BLE keyboard service flag; transcript keyboard mode remains opt-in.
   bool _bleKeyboardEnabled = false;
 
+  /// Cached push-to-talk destination; old installs default to AI chat.
+  InputMode _inputMode = InputMode::Chat;
+
   /// Cached visual theme.
   ThemeId _theme = ThemeId::Nerv;
 
@@ -186,6 +196,9 @@ private:
 
   /// Preferences key for the BLE keyboard service toggle.
   static constexpr const char *kBleKeyboardKey = "ble_keyboard";
+
+  /// Preferences key for the push-to-talk destination.
+  static constexpr const char *kInputModeKey = "input_mode";
 
   /// Preferences key for the visual theme.
   static constexpr const char *kThemeKey = "theme";

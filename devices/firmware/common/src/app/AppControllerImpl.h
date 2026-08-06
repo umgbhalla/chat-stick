@@ -46,6 +46,7 @@ void AppController::setup() {
   tzset();
 
   _settings.init();
+  _inputMode = _settings.inputMode();
   _pendingFirmwareUpdateAtBoot = _settings.pendingFirmwareUpdate();
   _timers.init();
 
@@ -117,7 +118,7 @@ void AppController::setup() {
   };
   callbacks.onActivity = [this]() { _powerManager.registerActivity(); };
   callbacks.onStatus = [this](const String &status) {
-    if (_appState != AppState::Error) {
+    if (_inputMode != InputMode::MacLink && _appState != AppState::Error) {
       setAppState(AppState::Connecting, status);
     }
   };
@@ -214,7 +215,7 @@ void AppController::setup() {
         source == "dictation" ||
         (source == "user" && _dictationOnlyTurn);
     if (keyboardTranscript) {
-      if (_bleKeyboardMode) {
+      if (_inputMode == InputMode::BleKeyboard) {
         _lastDictationText = text;
         _showLastDictation = !text.isEmpty();
         resetBodyPage();
@@ -240,6 +241,9 @@ void AppController::setup() {
     serviceUi();
   };
   callbacks.onError = [this](const String &category, const String &error) {
+    if (_inputMode == InputMode::MacLink) {
+      return;
+    }
     _dictationOnlyTurn = false;
     const ErrorCategory mapped = category == "gemini_unavailable"
                                      ? ErrorCategory::GeminiUnavailable
@@ -378,6 +382,11 @@ void AppController::loop() {
     _bleKeyboardStateVersion = bleStateVersion;
     _screenDirty = true;
   }
+  const uint32_t macLinkStateVersion = _bleKeyboard.macLink().stateVersion();
+  if (macLinkStateVersion != _macLinkStateVersion) {
+    _macLinkStateVersion = macLinkStateVersion;
+    _screenDirty = true;
+  }
 
   processPlayback();
 
@@ -409,9 +418,12 @@ void AppController::loop() {
   if (!audioActive) {
     _wifi.poll();
   }
-  _live.poll();
+  if (_inputMode != InputMode::MacLink) {
+    _live.poll();
+  }
   processPlayback();
-  if (_appState != AppState::Playing) {
+  if (_inputMode != InputMode::MacLink &&
+      _appState != AppState::Playing) {
     _live.reconnectIfNeeded(_wifi.isConnected() &&
                             _powerManager.getState() !=
                                 PowerState::LightSleep &&
@@ -476,6 +488,12 @@ void AppController::connectNetworkStack() {
   _screenDirty = true;
   renderIfNeeded();
 
+  if (_inputMode == InputMode::MacLink) {
+    exitBootMode();
+    setAppState(AppState::Ready, "Ready");
+    return;
+  }
+
   _live.connect();
 }
 
@@ -501,6 +519,25 @@ void AppController::setNetworkEnabled(bool enabled) {
 
   _live.disconnect();
   _wifi.disconnect();
+}
+
+void AppController::activateInputMode(InputMode mode) {
+  if (_inputMode == mode) {
+    return;
+  }
+  const InputMode previous = _inputMode;
+  _inputMode = mode;
+  _settings.setInputMode(mode);
+  _showLastDictation = false;
+  resetBodyPage();
+  if (mode == InputMode::MacLink) {
+    _live.disconnect();
+    setAppState(AppState::Ready, "Ready");
+  } else if (previous == InputMode::MacLink && _wifi.isConnected()) {
+    setAppState(AppState::Connecting, "Connecting...");
+    _live.connect();
+  }
+  _screenDirty = true;
 }
 
 void AppController::setAppState(AppState state, const String &status,
@@ -794,7 +831,8 @@ void AppController::handleTouch() {
     _screenDirty = true;
     return;
   }
-  if (_appRegion != AppRegion::Chat || !_bleKeyboardMode ||
+  if (_appRegion != AppRegion::Chat ||
+      _inputMode != InputMode::BleKeyboard ||
       _appState != AppState::Ready || _lastDictationText.isEmpty()) {
     return;
   }
@@ -933,9 +971,12 @@ void AppController::handleChatButtons() {
     _screenDirty = true;
   }
 
-  if (_buttonA.consumePressed() &&
-      (_appState == AppState::Ready || _appState == AppState::Playing ||
-       _appState == AppState::Thinking)) {
+  const bool canStartRecording =
+      _appState == AppState::Ready || _appState == AppState::Playing ||
+      _appState == AppState::Thinking ||
+      (_inputMode == InputMode::MacLink &&
+       (_appState == AppState::Connecting || _appState == AppState::Error));
+  if (_buttonA.consumePressed() && canStartRecording) {
     completeToolTextReveal();
     startRecording();
     return;
@@ -968,14 +1009,7 @@ void AppController::handleMenuButtons() {
 void AppController::openMenu(MenuState state) {
   completeToolTextReveal();
   if (_appState == AppState::Recording) {
-    _audio.stopRecording();
-    if (_live.isConnected() && _recordingCommitted) {
-      _live.sendStop();
-    }
-    _turn.clearPendingReset();
-    _recordingCommitted = false;
-    _preCommitAudioChunkCount = 0;
-    setAppState(AppState::Ready, "Ready");
+    cancelActiveRecording("menu opened");
   }
   _appRegion = AppRegion::Menu;
   _menuState = state;
@@ -1004,7 +1038,8 @@ void AppController::navigateBackFromMenu() {
   }
 
   if (_menuState == MenuState::Updates ||
-      _menuState == MenuState::BleKeyboard) {
+      _menuState == MenuState::BleKeyboard ||
+      _menuState == MenuState::MacLink) {
     openMenu(MenuState::Device);
     return;
   }
@@ -1068,6 +1103,11 @@ void AppController::selectCurrentMenuItem() {
       }
       if (Board::capabilities().bleKeyboard) {
         if (_menuSelection == index) {
+          openMenu(MenuState::MacLink);
+          return;
+        }
+        index++;
+        if (_menuSelection == index) {
           openMenu(MenuState::BleKeyboard);
           return;
         }
@@ -1097,7 +1137,9 @@ void AppController::selectCurrentMenuItem() {
     }
     if (_menuSelection == 2) {
       if (_bleKeyboard.enabled()) {
-        _bleKeyboardMode = false;
+        if (_inputMode == InputMode::BleKeyboard) {
+          activateInputMode(InputMode::Chat);
+        }
         _showLastDictation = false;
         _bleKeyboard.disable();
         _settings.setBleKeyboardEnabled(false);
@@ -1108,14 +1150,39 @@ void AppController::selectCurrentMenuItem() {
       return;
     }
     if (_menuSelection == 3 && _bleKeyboard.connected()) {
-      _bleKeyboardMode = !_bleKeyboardMode;
-      _showLastDictation = false;
-      resetBodyPage();
-      _screenDirty = true;
+      activateInputMode(_inputMode == InputMode::BleKeyboard
+                            ? InputMode::Chat
+                            : InputMode::BleKeyboard);
       return;
     }
     if (_menuSelection == 4 && _bleKeyboard.connected()) {
       _bleKeyboard.queueText("Chat Stick keyboard works");
+    }
+    return;
+
+  case MenuState::MacLink:
+    if (_menuSelection == 0) {
+      openMenu(MenuState::Device);
+      return;
+    }
+    if (_menuSelection == 2) {
+      if (_bleKeyboard.enabled()) {
+        _bleKeyboard.disable();
+        _settings.setBleKeyboardEnabled(false);
+      } else {
+        _settings.setBleKeyboardEnabled(_bleKeyboard.enable());
+      }
+      _screenDirty = true;
+      return;
+    }
+    if (_menuSelection == 3) {
+      activateInputMode(_inputMode == InputMode::MacLink
+                            ? InputMode::Chat
+                            : InputMode::MacLink);
+      return;
+    }
+    if (_menuSelection == 7 && _bleKeyboard.macLink().ready()) {
+      _bleKeyboard.macLink().sendText("Chat Stick Mac Link works");
     }
     return;
 
@@ -1156,10 +1223,12 @@ int AppController::menuItemCount() const {
     return 4;
   case MenuState::Device:
     return 4 + (Board::capabilities().themeUi ? 1 : 0) +
-           (Board::capabilities().bleKeyboard ? 1 : 0) +
+           (Board::capabilities().bleKeyboard ? 2 : 0) +
            (Board::capabilities().externalSpeakerSwitch ? 1 : 0);
   case MenuState::BleKeyboard:
     return 6;
+  case MenuState::MacLink:
+    return 8;
   case MenuState::ResumeChat:
     return _historyCount > 0 ? 1 + _historyCount : 2;
   case MenuState::Updates:
@@ -1180,6 +1249,8 @@ String AppController::menuTitle() const {
     return "Device";
   case MenuState::BleKeyboard:
     return "BLE keyboard";
+  case MenuState::MacLink:
+    return "Mac Link";
   case MenuState::ResumeChat:
     return "Resume";
   case MenuState::Updates:
@@ -1224,6 +1295,10 @@ String AppController::menuItemLabel(int index) const {
       }
       if (Board::capabilities().bleKeyboard) {
         if (index == itemIndex) {
+          return "Mac Link";
+        }
+        itemIndex++;
+        if (index == itemIndex) {
           return "BLE keyboard";
         }
         itemIndex++;
@@ -1264,13 +1339,60 @@ String AppController::menuItemLabel(int index) const {
       if (!_bleKeyboard.connected()) {
         return "Mode: pair first";
       }
-      return _bleKeyboardMode ? "Mode: keyboard" : "Mode: AI chat";
+      if (_inputMode == InputMode::BleKeyboard) {
+        return "Mode: keyboard";
+      }
+      return _inputMode == InputMode::MacLink ? "Mode: Mac Link"
+                                              : "Mode: AI chat";
     }
     if (index == 4) {
       return _bleKeyboard.connected() ? "Type test" : "Type test: connect first";
     }
     if (index == 5) {
       return "Pair: Chat Stick Keyboard";
+    }
+    return "";
+
+  case MenuState::MacLink:
+    if (index == 0) {
+      return "Go back";
+    }
+    if (index == 1) {
+      if (_bleKeyboard.failed()) {
+        return "Status: unavailable";
+      }
+      if (_bleKeyboard.pairingFailed()) {
+        return "Status: pairing failed";
+      }
+      if (_bleKeyboard.macLink().ready()) {
+        return "Status: Mac connected";
+      }
+      return _bleKeyboard.enabled() ? "Status: waiting for Mac"
+                                    : "Status: off";
+    }
+    if (index == 2) {
+      return _bleKeyboard.enabled() ? "Stop Mac Link" : "Start Mac Link";
+    }
+    if (index == 3) {
+      if (_inputMode == InputMode::MacLink) {
+        return "Mode: Mac Link";
+      }
+      return _inputMode == InputMode::BleKeyboard ? "Mode: BLE keyboard"
+                                                  : "Mode: AI chat";
+    }
+    if (index == 4) {
+      return "Transport: " +
+             String(_bleKeyboard.macLink().transportName());
+    }
+    if (index == 5) {
+      return "16 kHz mono PCM";
+    }
+    if (index == 6) {
+      return "Pair in Chat Stick Koe";
+    }
+    if (index == 7) {
+      return _bleKeyboard.macLink().ready() ? "Send link test"
+                                            : "Link test: connect first";
     }
     return "";
 
@@ -1617,23 +1739,33 @@ void AppController::startRecording() {
     Log::client("Recording", "start rejected: menu open");
     return;
   }
-  if (_bleKeyboardMode && !_bleKeyboard.connected()) {
-    Log::client("Recording", "dictation rejected: BLE host disconnected");
-    setAppState(AppState::Ready, "Pair keyboard first");
+  _recordingRoute = selectInputRoute(
+      _inputMode, _live.isConnected(), _bleKeyboard.connected(),
+      _bleKeyboard.macLink().ready());
+  if (_recordingRoute == InputRoute::Reject) {
+    if (_inputMode == InputMode::MacLink) {
+      Log::client("Recording", "Mac Link rejected: Mac unavailable");
+      setAppState(AppState::Ready, _bleKeyboard.enabled()
+                                           ? "Open Mac Link app"
+                                           : "Start Mac Link first");
+    } else if (_inputMode == InputMode::BleKeyboard &&
+               !_bleKeyboard.connected()) {
+      Log::client("Recording", "dictation rejected: BLE host disconnected");
+      setAppState(AppState::Ready, "Pair keyboard first");
+    } else {
+      Log::client("Recording", "start rejected: websocket disconnected");
+      setDebugText("DBG websocket offline");
+      setAppState(AppState::Ready, "Ready");
+    }
     return;
   }
   _powerManager.registerActivity();
   _audio.stopPlayback();
   clearDebugText();
-  if (!_live.isConnected()) {
-    Log::client("Recording", "start rejected: websocket disconnected");
-    setDebugText("DBG websocket offline");
-    setAppState(AppState::Ready, "Ready");
-    return;
-  }
   if (!_audio.startRecording()) {
     Log::client("Recording", "audio start failed");
     setDebugText("DBG mic start failed");
+    _recordingRoute = InputRoute::Reject;
     setAppState(AppState::Ready, "Ready");
     return;
   }
@@ -1664,14 +1796,30 @@ void AppController::stopRecording() {
     Log::client("Recording", "no audio chunks sent before stop");
     setDebugText("DBG no audio sent");
   }
+  if (_recordingRoute == InputRoute::MacLink) {
+    if (!_bleKeyboard.macLink().sendStop()) {
+      Log::client("Recording", "Mac Link stop rejected");
+      setDebugText("DBG Mac Link stop fail");
+      _bleKeyboard.macLink().sendCancel();
+    }
+    _recordingCommitted = false;
+    _recordingRoute = InputRoute::Reject;
+    _preCommitAudioChunkCount = 0;
+    _turn.clearPendingReset();
+    _turn.clearResponse();
+    setAppState(AppState::Ready, "Ready");
+    return;
+  }
   if (!_live.sendStop()) {
     Log::client("Recording", "stop send failed");
     setDebugText("DBG stop send fail");
     _turn.clearPendingReset();
+    _recordingRoute = InputRoute::Reject;
     setAppState(AppState::Ready, "Ready");
     return;
   }
   _recordingCommitted = false;
+  _recordingRoute = InputRoute::Reject;
   _preCommitAudioChunkCount = 0;
   _turn.beginThinking(millis());
   setAppState(AppState::Thinking,
@@ -1683,11 +1831,17 @@ bool AppController::commitRecording() {
     return true;
   }
 
-  const bool dictationOnly = _bleKeyboardMode;
-  if (!_live.sendStart(dictationOnly)) {
+  const bool dictationOnly = _inputMode == InputMode::BleKeyboard;
+  const bool started =
+      _recordingRoute == InputRoute::MacLink
+          ? _bleKeyboard.macLink().sendStart(max(1UL, millis()))
+          : _recordingRoute == InputRoute::LiveSession &&
+                _live.sendStart(dictationOnly);
+  if (!started) {
     Log::client("Recording", "start send failed");
     setDebugText("DBG start send fail");
     _recordingCommitted = false;
+    _recordingRoute = InputRoute::Reject;
     _preCommitAudioChunkCount = 0;
     _audio.stopRecording();
     setAppState(AppState::Ready, "Ready");
@@ -1710,9 +1864,23 @@ void AppController::discardRecording(const String &reason) {
   _turn.clearPendingReset();
   _turn.clearResponse();
   _recordingCommitted = false;
+  _recordingRoute = InputRoute::Reject;
   _dictationOnlyTurn = false;
   _preCommitAudioChunkCount = 0;
   setAppState(AppState::Ready, "Ready");
+}
+
+void AppController::cancelActiveRecording(const String &reason) {
+  _audio.stopRecording();
+  if (_recordingCommitted) {
+    if (_recordingRoute == InputRoute::MacLink) {
+      _bleKeyboard.macLink().sendCancel();
+    } else if (_recordingRoute == InputRoute::LiveSession &&
+               _live.isConnected()) {
+      _live.sendStop();
+    }
+  }
+  discardRecording(reason);
 }
 
 void AppController::bufferPreCommitAudio(const int16_t *data) {
@@ -1733,7 +1901,12 @@ void AppController::bufferPreCommitAudio(const int16_t *data) {
 }
 
 bool AppController::sendAudioChunk(const int16_t *data, size_t bytes) {
-  const bool sent = _live.sendAudio(data, bytes);
+  const bool sent =
+      _recordingRoute == InputRoute::MacLink
+          ? _bleKeyboard.macLink().sendAudio(
+                reinterpret_cast<const uint8_t *>(data), bytes)
+          : _recordingRoute == InputRoute::LiveSession &&
+                _live.sendAudio(data, bytes);
   _powerManager.registerActivity();
   if (!sent) {
     const int failed = _turn.noteAudioSendFailed();
@@ -1764,11 +1937,7 @@ void AppController::processRecording() {
 
   if (_appRegion == AppRegion::Menu) {
     Log::client("Recording", "stopping capture because menu opened");
-    _audio.stopRecording();
-    if (_live.isConnected() && _recordingCommitted) {
-      _live.sendStop();
-    }
-    discardRecording("menu opened");
+    cancelActiveRecording("menu opened");
     return;
   }
 
@@ -2007,9 +2176,12 @@ DisplayState AppController::buildDisplayState() const {
     break;
   case AppState::Ready:
   default:
-    state.severity = _bleKeyboardMode && _bleKeyboard.connected()
-                         ? UiSeverity::Success
-                         : UiSeverity::Normal;
+    state.severity =
+        ((_inputMode == InputMode::BleKeyboard && _bleKeyboard.connected()) ||
+         (_inputMode == InputMode::MacLink &&
+          _bleKeyboard.macLink().ready()))
+            ? UiSeverity::Success
+            : UiSeverity::Normal;
     break;
   }
 
@@ -2044,7 +2216,8 @@ DisplayState AppController::buildDisplayState() const {
   state.pageCount = currentBodyPageCount();
   const bool transcriptVisible =
       _appRegion == AppRegion::Chat && _appState == AppState::Ready &&
-      _bleKeyboardMode && _showLastDictation && !_lastDictationText.isEmpty();
+      _inputMode == InputMode::BleKeyboard && _showLastDictation &&
+      !_lastDictationText.isEmpty();
   if (transcriptVisible) {
     state.footerLeft = state.pageCount > 1 ? "Swipe" : "Transcript";
     state.footerRight =
@@ -2053,7 +2226,8 @@ DisplayState AppController::buildDisplayState() const {
                   String(state.pageCount)
             : String("B back");
   } else if (_appRegion == AppRegion::Chat && _appState == AppState::Ready &&
-             _bleKeyboardMode && !_lastDictationText.isEmpty()) {
+             _inputMode == InputMode::BleKeyboard &&
+             !_lastDictationText.isEmpty()) {
     state.footerLeft = "Tap last transcript";
   }
   if (Board::capabilities().debugDisplay && !_debugText.isEmpty() &&
@@ -2090,7 +2264,8 @@ String AppController::buildBodyText() const {
   }
 
   if (_appRegion == AppRegion::Chat && _appState == AppState::Ready &&
-      _bleKeyboardMode && _showLastDictation && !_lastDictationText.isEmpty()) {
+      _inputMode == InputMode::BleKeyboard && _showLastDictation &&
+      !_lastDictationText.isEmpty()) {
     return _lastDictationText;
   }
 
@@ -2119,7 +2294,12 @@ String AppController::buildBodyText() const {
     return _statusText.isEmpty() ? String("Starting...") : _statusText;
 
   case AppState::Ready:
-    if (_bleKeyboardMode) {
+    if (_inputMode == InputMode::MacLink) {
+      return _bleKeyboard.macLink().ready()
+                 ? "Mac Link ready. Hold the talk button and speak."
+                 : "Open Chat Stick Koe on your Mac, then connect Mac Link.";
+    }
+    if (_inputMode == InputMode::BleKeyboard) {
       return _bleKeyboard.connected()
                  ? "Keyboard connected. Focus a text field, then hold the "
                    "talk button and speak."
@@ -2129,7 +2309,10 @@ String AppController::buildBodyText() const {
     return "Ready. Hold the talk button and speak.";
 
   case AppState::Recording:
-    if (_dictationOnlyTurn || _bleKeyboardMode) {
+    if (_recordingRoute == InputRoute::MacLink) {
+      return "Streaming to Mac... Release the talk button to transcribe.";
+    }
+    if (_dictationOnlyTurn || _inputMode == InputMode::BleKeyboard) {
       return "Listening for dictation...";
     }
     return "Listening... Release the talk button to send.";
@@ -2308,12 +2491,7 @@ void AppController::enterAlarmState(const String &title,
 
   _audio.stopPlayback();
   if (_appState == AppState::Recording) {
-    _audio.stopRecording();
-    if (_live.isConnected() && _recordingCommitted) {
-      _live.sendStop();
-    }
-    _recordingCommitted = false;
-    _preCommitAudioChunkCount = 0;
+    cancelActiveRecording("timer alarm");
   }
 
   _powerManager.registerActivity();

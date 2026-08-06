@@ -8,6 +8,7 @@ void SettingsStore::init() {
   _chatId = "";
   _useExternalSpeaker = false;
   _bleKeyboardEnabled = false;
+  _inputMode = InputMode::Chat;
   _theme = ThemeId::Nerv;
   _externalSpeakerGain = kDefaultExternalGain;
   _voice = kDefaultVoice;
@@ -28,6 +29,9 @@ void SettingsStore::init() {
   _chatId = _prefs.getString(kChatIdKey, "");
   _useExternalSpeaker = _prefs.getBool(kExternalSpeakerKey, false);
   _bleKeyboardEnabled = _prefs.getBool(kBleKeyboardKey, false);
+  const uint8_t storedInputMode = _prefs.getUChar(
+      kInputModeKey, static_cast<uint8_t>(InputMode::Chat));
+  _inputMode = inputModeFromStoredByte(storedInputMode);
   _theme = _prefs.getUChar(kThemeKey, static_cast<uint8_t>(ThemeId::Nerv)) ==
                    static_cast<uint8_t>(ThemeId::Plain)
                ? ThemeId::Plain
@@ -52,13 +56,13 @@ void SettingsStore::init() {
   }
 
   Serial.printf("[Settings] Loaded brightness=%d volume=%d chat=%s "
-                "ext_spk=%d gain=%d voice=%s server=%d theme=%s "
+                "ext_spk=%d gain=%d voice=%s server=%d theme=%s mode=%u "
                 "pending_fw=%d:%d\n",
                 _brightness, _volume,
                 _chatId.isEmpty() ? "(none)" : _chatId.c_str(),
                 _useExternalSpeaker ? 1 : 0, _externalSpeakerGain,
                 _voice.c_str(), _serverEndpointIndex,
-                themeStyle(_theme).name,
+                themeStyle(_theme).name, static_cast<unsigned>(_inputMode),
                 _pendingFirmwareUpdate ? 1 : 0, _pendingFirmwareVersion);
 }
 
@@ -101,6 +105,13 @@ void SettingsStore::setBleKeyboardEnabled(bool enabled) {
   _bleKeyboardEnabled = enabled;
   if (_ready) {
     _prefs.putBool(kBleKeyboardKey, _bleKeyboardEnabled);
+  }
+}
+
+void SettingsStore::setInputMode(InputMode mode) {
+  _inputMode = mode;
+  if (_ready) {
+    _prefs.putUChar(kInputModeKey, static_cast<uint8_t>(_inputMode));
   }
 }
 
@@ -167,6 +178,7 @@ void SettingsStore::reset() {
   _chatId = "";
   _useExternalSpeaker = false;
   _bleKeyboardEnabled = false;
+  _inputMode = InputMode::Chat;
   _theme = ThemeId::Nerv;
   _externalSpeakerGain = kDefaultExternalGain;
   _voice = kDefaultVoice;
