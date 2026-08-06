@@ -3,6 +3,8 @@
 #import "SPStatusBarManager.h"
 #import "SPHotkeyMonitor.h"
 #import "SPSetupWizardWindowController.h"
+#import "SPChatStickLinkManager.h"
+#import "SPChatStickInputRouter.h"
 
 @class SPPermissionManager;
 @class SPHotkeyMonitor;
@@ -16,9 +18,10 @@
 @class SPHistoryManager;
 @class SPOverlayPanel;
 @class SPSetupWizardWindowController;
-@class SPUStandardUpdaterController;
+@class SPChatStickLinkManager;
+@class SPChatStickInputRouter;
 
-@interface SPAppDelegate : NSObject <NSApplicationDelegate, SPRustBridgeDelegate, SPStatusBarDelegate, SPHotkeyMonitorDelegate, SPSetupWizardDelegate>
+@interface SPAppDelegate : NSObject <NSApplicationDelegate, SPRustBridgeDelegate, SPStatusBarDelegate, SPHotkeyMonitorDelegate, SPSetupWizardDelegate, SPChatStickLinkManagerDelegate, SPChatStickInputRouterDelegate>
 
 /// Set to YES once the quit process has been initiated. Guards all
 /// session, paste, and callback paths against late execution during
@@ -35,7 +38,8 @@
 @property (nonatomic, strong) SPCuePlayer *cuePlayer;
 @property (nonatomic, strong) SPStatusBarManager *statusBarManager;
 @property (nonatomic, strong) SPOverlayPanel *overlayPanel;
-@property (nonatomic, strong) SPUStandardUpdaterController *updaterController;
+@property (nonatomic, strong) SPChatStickLinkManager *chatStickLinkManager;
+@property (nonatomic, strong) SPChatStickInputRouter *chatStickInputRouter;
 @property (nonatomic, strong) dispatch_source_t configWatcher;
 @property (nonatomic, strong) SPSetupWizardWindowController *setupWizard;
 @property (nonatomic, copy) NSString *sessionState;

@@ -13,12 +13,14 @@
 #import "SPOverlayPanel.h"
 #import "SPHistoryManager.h"
 #import "SPSetupWizardWindowController.h"
-#import <Sparkle/Sparkle.h>
+#import "SPChatStickLinkManager.h"
+#import "SPChatStickInputRouter.h"
 #import "SPLocalization.h"
 #import "koe_core.h"
 #import <os/log.h>
 #import <sys/stat.h>
 #import <UserNotifications/UserNotifications.h>
+#import <mach/mach_time.h>
 
 @interface SPAppDelegate () <SPAudioDeviceManagerDelegate, SPOverlayPanelDelegate>
 @property (nonatomic, strong) NSDate *recordingStartTime;
@@ -26,6 +28,7 @@
 @property (nonatomic, copy) dispatch_block_t pendingSessionEndBlock;
 @property (nonatomic, assign) BOOL showingError;
 @property (nonatomic, copy) NSString *lastAsrText;
+@property (nonatomic, copy) NSString *lastDeliveredText;
 // Session result metadata delivered just before the final text; consumed
 // (and cleared) when the final text arrives and history is recorded.
 @property (nonatomic, copy) NSString *pendingMetaAsrText;
@@ -101,6 +104,9 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
 }
 
 - (BOOL)shouldAutoPasteProcessedText {
+    if (self.chatStickInputRouter.inputSource == SPChatStickInputSourceChatStick) {
+        return SPChatStickSavedDeliveryMode() == SPChatStickDeliveryModePasteAutomatically;
+    }
     return configFlagEnabledWithDefault("llm.auto_paste_processed_text", YES);
 }
 
@@ -212,6 +218,11 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
     self.clipboardRestorePolicy.clipboardManager = self.clipboardManager;
     self.pasteManager = [[SPPasteManager alloc] init];
     self.instantPasteGuard = [[SPInstantPasteGuard alloc] init];
+    self.chatStickInputRouter = [SPChatStickInputRouter new];
+    self.chatStickInputRouter.delegate = self;
+    self.chatStickInputRouter.inputSource = SPChatStickSavedInputSource();
+    self.chatStickLinkManager = [SPChatStickLinkManager new];
+    self.chatStickLinkManager.delegate = self;
     self.audioCaptureManager = [[SPAudioCaptureManager alloc] init];
     self.audioDeviceManager = [[SPAudioDeviceManager alloc] init];
     self.audioDeviceManager.delegate = self;
@@ -231,10 +242,7 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
     self.overlayPanel = [[SPOverlayPanel alloc] init];
     self.overlayPanel.delegate = self;
 
-    // Initialize Sparkle updater (feed URL and public key come from Info.plist)
-    self.updaterController = [[SPUStandardUpdaterController alloc] initWithStartingUpdater:YES
-                                                                           updaterDelegate:nil
-                                                                        userDriverDelegate:nil];
+    [self.chatStickLinkManager start];
 
     // Request notification permission
     [self.permissionManager requestNotificationPermission];
@@ -259,7 +267,7 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
         NSLog(@"[Koe] Permissions — mic:%d accessibility:%d inputMonitoring:%d",
               micGranted, accessibilityGranted, inputMonitoringGranted);
 
-        if (!micGranted) {
+        if (!micGranted && self.chatStickInputRouter.acceptsLocalCapture) {
             NSLog(@"[Koe] ERROR: Microphone permission not granted");
             [self.cuePlayer playError];
             [self.permissionManager showPermissionAlertForType:SPPermissionTypeMicrophone
@@ -280,8 +288,8 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
 
         // Build the queue after TCC confirms microphone access, but do not
         // start hardware yet. The trigger-down path starts this prepared queue.
-        self.audioPreparationEnabled = YES;
-        if (![self prepareAudioQueueForResolvedDevice]) {
+        self.audioPreparationEnabled = micGranted && self.chatStickInputRouter.acceptsLocalCapture;
+        if (self.audioPreparationEnabled && ![self prepareAudioQueueForResolvedDevice]) {
             NSLog(@"[Koe] Initial audio queue preparation failed; trigger-down will retry");
         }
 
@@ -311,10 +319,11 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
     [self cancelPendingSessionEnd];
     // Cancel any scheduled CGEventPost paste/undo blocks. The status-bar quit
     // path already does this, but termination can also start elsewhere
-    // (Sparkle update relaunch, logout/shutdown) — without the cancel, a
+    // (logout/shutdown) — without the cancel, a
     // pending synthetic paste can still fire during run-loop draining and
     // leak key events into whichever app is focused.
     [self.pasteManager cancel];
+    [self.chatStickLinkManager stop];
     [self.audioCaptureManager shutdown];
     // Safety net: restore device mute even if capture state was already cleared.
     // Device mute is a persistent system property — leaving it on after quit is bad.
@@ -403,6 +412,7 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
 }
 
 - (void)hotkeyMonitorDidBeginTrigger {
+    if (!self.chatStickInputRouter.acceptsLocalCapture) return;
     // This callback occurs on the initial key-down, before the 180ms hold/tap
     // decision. Starting the already-prepared queue here makes the microphone
     // privacy indicator and Bluetooth route activation begin immediately.
@@ -417,6 +427,7 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
 }
 
 - (void)hotkeyMonitorDidCancelTrigger {
+    if (!self.chatStickInputRouter.acceptsLocalCapture) return;
     [self.audioCaptureManager cancelPreCapture];
     if (self.preCaptureInterruptedPendingSessionEnd) {
         self.preCaptureInterruptedPendingSessionEnd = NO;
@@ -446,6 +457,7 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
 }
 
 - (void)hotkeyMonitorDidDetectHoldStart {
+    if (!self.chatStickInputRouter.acceptsLocalCapture) return;
     NSLog(@"[Koe] Hold start detected");
     [self deactivateRawAsrFallbackInteraction];
     [self.audioCaptureManager logActivationMilestone:@"hold decision"];
@@ -473,6 +485,7 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
 }
 
 - (void)hotkeyMonitorDidDetectHoldEnd {
+    if (!self.chatStickInputRouter.acceptsLocalCapture) return;
     NSLog(@"[Koe] Hold end detected");
     [self.cuePlayer playStop];
 
@@ -493,6 +506,7 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
 }
 
 - (void)hotkeyMonitorDidDetectTapStart {
+    if (!self.chatStickInputRouter.acceptsLocalCapture) return;
     NSLog(@"[Koe] Tap start detected");
     [self deactivateRawAsrFallbackInteraction];
     [self.audioCaptureManager logActivationMilestone:@"tap decision"];
@@ -519,6 +533,7 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
 }
 
 - (void)hotkeyMonitorDidDetectTapEnd {
+    if (!self.chatStickInputRouter.acceptsLocalCapture) return;
     NSLog(@"[Koe] Tap end detected");
     [self.cuePlayer playStop];
 
@@ -587,11 +602,13 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
     }
 }
 
-- (void)rustBridgeDidReceiveFinalText:(NSString *)text {
+- (void)deliverFinalText:(NSString *)text {
     if (self.quitting) return;
     self.sessionState = @"idle";
     NSLog(@"[Koe] Final text received (%lu chars)", (unsigned long)text.length);
     self.llmCorrectionInProgress = NO;
+    self.lastDeliveredText = text;
+    [self refreshChatStickPresentation];
     [self deactivateRawAsrFallbackInteraction];
 
     // Record history
@@ -664,6 +681,116 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
     }
 
     [self applyDeferredConfigReloadIfNeeded];
+}
+
+- (void)rustBridgeDidReceiveFinalText:(NSString *)text {
+    [self deliverFinalText:text];
+}
+
+#pragma mark - Chat Stick Input
+
+- (NSString *)chatStickStateLabel {
+    switch (self.chatStickLinkManager.state) {
+        case SPMacLinkStateConnecting: return @"Connecting";
+        case SPMacLinkStateConnected: return @"Connected";
+        case SPMacLinkStateStopped: return @"Stopped";
+        case SPMacLinkStateDisconnected: return @"Disconnected";
+    }
+}
+
+- (NSString *)chatStickTransportLabel {
+    switch (self.chatStickLinkManager.transport) {
+        case SPMacLinkTransportWiFi: return @"Wi-Fi";
+        case SPMacLinkTransportBluetooth: return @"Bluetooth";
+        case SPMacLinkTransportNone: return @"Disconnected";
+    }
+}
+
+- (void)refreshChatStickPresentation {
+    NSString *state = [self chatStickStateLabel];
+    NSString *transport = [self chatStickTransportLabel];
+    [self.statusBarManager updateChatStickState:state transport:transport];
+    [self.setupWizard updateChatStickState:state
+                                 transport:transport
+                                deviceName:self.chatStickLinkManager.deviceName
+                     lastResultIsAvailable:self.lastDeliveredText.length > 0];
+}
+
+- (void)applyChatStickInputSource:(SPChatStickInputSource)source {
+    if (self.chatStickInputRouter.inputSource == source) return;
+
+    [self cancelPendingSessionEnd];
+    [self.chatStickInputRouter handleDisconnect];
+    [self.audioCaptureManager cancelPreCapture];
+    [self.audioCaptureManager stopCapture];
+    [self.rustBridge cancelSession];
+    self.sessionWantsAudioCapture = NO;
+    self.chatStickInputRouter.inputSource = source;
+    SPChatStickSaveInputSource(source);
+
+    self.audioPreparationEnabled = source == SPChatStickInputSourceMacMicrophone &&
+                                   [self.permissionManager isMicrophoneGranted];
+    if (self.audioPreparationEnabled) {
+        [self prepareAudioQueueForResolvedDevice];
+    } else {
+        [self.audioCaptureManager shutdown];
+    }
+}
+
+- (void)chatStickLinkManager:(SPChatStickLinkManager *)manager didChangeState:(SPMacLinkState)state {
+    [self refreshChatStickPresentation];
+}
+
+- (void)chatStickLinkManager:(SPChatStickLinkManager *)manager didChangeTransport:(SPMacLinkTransport)transport {
+    [self refreshChatStickPresentation];
+}
+
+- (void)chatStickLinkManager:(SPChatStickLinkManager *)manager didReceiveFrame:(SPMacLinkFrame *)frame {
+    [self.chatStickInputRouter handleFrame:frame];
+}
+
+- (void)chatStickLinkManagerDidCancelSession:(SPChatStickLinkManager *)manager {
+    [self.chatStickInputRouter handleDisconnect];
+}
+
+- (BOOL)chatStickInputRouterBeginSession:(SPChatStickInputRouter *)router {
+    if (self.quitting) return NO;
+    [self deactivateRawAsrFallbackInteraction];
+    [self stopNumberKeyMonitoring];
+    [self stopAnyKeyDismissMonitoring];
+    [self.overlayPanel hideTemplateButtons];
+    self.showingError = NO;
+    self.sessionWantsAudioCapture = NO;
+    self.recordingStartTime = [NSDate date];
+    self.sessionState = @"recording_chat_stick";
+    [self.cuePlayer reloadFeedbackConfig];
+    [self.cuePlayer playStart];
+    [self.statusBarManager updateState:@"recording"];
+    [self.overlayPanel updateState:@"recording"];
+    return [self beginRustSessionWithMode:SPSessionModeHold];
+}
+
+- (void)chatStickInputRouter:(SPChatStickInputRouter *)router pushAudio:(NSData *)audio {
+    [self.rustBridge pushAudioFrame:audio.bytes
+                             length:(uint32_t)audio.length
+                          timestamp:mach_absolute_time()];
+}
+
+- (void)chatStickInputRouterEndSession:(SPChatStickInputRouter *)router {
+    [self.cuePlayer playStop];
+    [self.rustBridge endSession];
+}
+
+- (void)chatStickInputRouterCancelSession:(SPChatStickInputRouter *)router {
+    [self.rustBridge cancelSession];
+    self.recordingStartTime = nil;
+    self.sessionState = @"idle";
+    [self.statusBarManager updateState:@"idle"];
+    [self.overlayPanel updateState:@"idle"];
+}
+
+- (void)chatStickInputRouter:(SPChatStickInputRouter *)router deliverFinalText:(NSString *)text {
+    [self deliverFinalText:text];
 }
 
 - (void)rustBridgeDidEncounterError:(NSString *)message {
@@ -1057,14 +1184,37 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
         self.setupWizard.delegate = self;
         self.setupWizard.rustBridge = self.rustBridge;
     }
+    [self refreshChatStickPresentation];
     [self.setupWizard showWindow:nil];
 }
 
-- (void)statusBarDidSelectCheckForUpdates {
-    [self.updaterController checkForUpdates:nil];
+#pragma mark - SPSetupWizardDelegate
+
+- (void)setupWizardDidSelectChatStickInputSource:(SPChatStickInputSource)source {
+    [self applyChatStickInputSource:source];
 }
 
-#pragma mark - SPSetupWizardDelegate
+- (void)setupWizardDidSelectChatStickDeliveryMode:(SPChatStickDeliveryMode)mode {
+    SPChatStickSaveDeliveryMode(mode);
+}
+
+- (void)setupWizardDidRequestChatStickReconnect {
+    [self.chatStickLinkManager reconnect];
+}
+
+- (void)setupWizardDidRequestChatStickForget {
+    [self.chatStickLinkManager forgetDevice];
+}
+
+- (void)setupWizardDidRequestPasteLastResult {
+    if (!self.lastDeliveredText.length) return;
+    [self.clipboardManager backup];
+    [self.clipboardManager writeText:self.lastDeliveredText];
+    if (![self.permissionManager isAccessibilityGranted]) return;
+    [self.pasteManager simulatePasteWithCompletion:^{
+        [self.clipboardRestorePolicy scheduleRestoreForCurrentSession];
+    }];
+}
 
 - (void)setupWizardDidSaveConfig {
     NSLog(@"[Koe] Setup wizard saved config, scheduling reload...");

@@ -8,7 +8,6 @@
 - (void)statusBarDidSelectReloadConfig;
 - (void)statusBarDidSelectQuit;
 - (void)statusBarDidSelectSetupWizard;
-- (void)statusBarDidSelectCheckForUpdates;
 - (void)statusBarMenuDidOpen;
 - (void)statusBarMenuDidClose;
 - (void)statusBarDidSelectAudioDeviceWithUID:(nullable NSString *)uid;
@@ -26,6 +25,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// state: "idle", "recording_hold", "recording_toggle", "connecting_asr",
 ///        "finalizing_asr", "correcting", "preparing_paste", "pasting", "error", "completed"
 - (void)updateState:(NSString *)state;
+
+- (void)updateChatStickState:(NSString *)state transport:(NSString *)transport;
 
 @end
 

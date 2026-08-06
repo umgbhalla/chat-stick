@@ -2,6 +2,53 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import "SPHotkeyMonitor.h"
+#import "SPChatStickInputRouter.h"
+
+@interface SPChatStickInputRouterRecorder : NSObject <SPChatStickInputRouterDelegate>
+@property (nonatomic, strong) NSMutableArray<NSString *> *events;
+@property (nonatomic, strong) NSData *audio;
+@property (nonatomic, copy) NSString *text;
+@end
+
+@implementation SPChatStickInputRouterRecorder
+
+- (instancetype)init {
+    if (self = [super init]) _events = [NSMutableArray array];
+    return self;
+}
+
+- (BOOL)chatStickInputRouterBeginSession:(SPChatStickInputRouter *)router {
+    [self.events addObject:@"begin"];
+    return YES;
+}
+
+- (void)chatStickInputRouter:(SPChatStickInputRouter *)router pushAudio:(NSData *)audio {
+    self.audio = audio;
+    [self.events addObject:@"audio"];
+}
+
+- (void)chatStickInputRouterEndSession:(SPChatStickInputRouter *)router {
+    [self.events addObject:@"end"];
+}
+
+- (void)chatStickInputRouterCancelSession:(SPChatStickInputRouter *)router {
+    [self.events addObject:@"cancel"];
+}
+
+- (void)chatStickInputRouter:(SPChatStickInputRouter *)router deliverFinalText:(NSString *)text {
+    self.text = text;
+    [self.events addObject:@"deliver"];
+}
+
+@end
+
+@interface SPMacLinkFrame (AppDelegateLogicTests)
+@property (nonatomic, readwrite) uint8_t version;
+@property (nonatomic, readwrite) SPMacLinkFrameType type;
+@property (nonatomic, readwrite) uint16_t flags;
+@property (nonatomic, readwrite) uint32_t sessionID;
+@property (nonatomic, readwrite) NSData *payload;
+@end
 
 @interface SPAppDelegateSessionStateTestProxy : NSObject
 @property (nonatomic, copy) NSString *sessionState;
@@ -116,6 +163,59 @@ static void SPInstallCurrentModifierFlagsStub(void) {
 @end
 
 @implementation SPAppDelegateLogicTests
+
+- (SPMacLinkFrame *)chatStickFrame:(SPMacLinkFrameType)type payload:(NSData *)payload {
+    SPMacLinkFrame *frame = [SPMacLinkFrame new];
+    frame.version = 1;
+    frame.type = type;
+    frame.sessionID = 7;
+    frame.payload = payload ?: NSData.data;
+    return frame;
+}
+
+- (void)testChatStickSourceRoutesSessionWithoutLocalCapture {
+    SPChatStickInputRouterRecorder *recorder = [SPChatStickInputRouterRecorder new];
+    SPChatStickInputRouter *router = [SPChatStickInputRouter new];
+    router.delegate = recorder;
+    router.inputSource = SPChatStickInputSourceChatStick;
+    const uint8_t audioBytes[] = {0, 0, 0, 3, 0x12, 0x34};
+
+    [router handleFrame:[self chatStickFrame:SPMacLinkFrameTypeStart payload:nil]];
+    [router handleFrame:[self chatStickFrame:SPMacLinkFrameTypeAudio
+                                         payload:[NSData dataWithBytes:audioBytes length:sizeof(audioBytes)]]];
+    [router handleFrame:[self chatStickFrame:SPMacLinkFrameTypeStop payload:nil]];
+
+    XCTAssertFalse(router.acceptsLocalCapture);
+    XCTAssertEqualObjects(recorder.events, (@[@"begin", @"audio", @"end"]));
+    XCTAssertEqualObjects(recorder.audio, [NSData dataWithBytes:audioBytes + 4 length:2]);
+    XCTAssertFalse(router.sessionActive);
+}
+
+- (void)testChatStickDisconnectCancelsActiveSession {
+    SPChatStickInputRouterRecorder *recorder = [SPChatStickInputRouterRecorder new];
+    SPChatStickInputRouter *router = [SPChatStickInputRouter new];
+    router.delegate = recorder;
+    router.inputSource = SPChatStickInputSourceChatStick;
+
+    [router handleFrame:[self chatStickFrame:SPMacLinkFrameTypeStart payload:nil]];
+    [router handleDisconnect];
+
+    XCTAssertEqualObjects(recorder.events, (@[@"begin", @"cancel"]));
+    XCTAssertFalse(router.sessionActive);
+}
+
+- (void)testChatStickTextUsesFinalTextDeliveryCallback {
+    SPChatStickInputRouterRecorder *recorder = [SPChatStickInputRouterRecorder new];
+    SPChatStickInputRouter *router = [SPChatStickInputRouter new];
+    router.delegate = recorder;
+    router.inputSource = SPChatStickInputSourceChatStick;
+
+    [router handleFrame:[self chatStickFrame:SPMacLinkFrameTypeTextUTF8
+                                         payload:[@"same delivery" dataUsingEncoding:NSUTF8StringEncoding]]];
+
+    XCTAssertEqualObjects(recorder.events, (@[@"deliver"]));
+    XCTAssertEqualObjects(recorder.text, @"same delivery");
+}
 
 - (void)testTriggerDownBeginsAudioBeforeHoldClassification {
     SPHotkeyMonitorTestDelegate *delegate = [SPHotkeyMonitorTestDelegate new];

@@ -45,6 +45,7 @@ static NSString *const kOverlayPreviewSampleText =
 
 // Toolbar item identifiers
 static NSToolbarItemIdentifier const kToolbarASR = @"asr";
+static NSToolbarItemIdentifier const kToolbarChatStick = @"chat_stick";
 static NSToolbarItemIdentifier const kToolbarLLM = @"llm";
 static NSToolbarItemIdentifier const kToolbarOverlay = @"overlay";
 static NSToolbarItemIdentifier const kToolbarHotkey = @"hotkey";
@@ -669,6 +670,18 @@ static void ensureCustomHotkeyInPopup(NSPopUpButton *popup, NSString *value) {
 @property(nonatomic, copy) NSString *currentPaneIdentifier;
 @property(nonatomic, strong) NSView *currentPaneView;
 
+// Chat Stick
+@property(nonatomic, strong) NSSegmentedControl *chatStickInputSourceControl;
+@property(nonatomic, strong) NSSegmentedControl *chatStickDeliveryControl;
+@property(nonatomic, strong) NSTextField *chatStickConnectionLabel;
+@property(nonatomic, strong) NSTextField *chatStickTransportLabel;
+@property(nonatomic, strong) NSTextField *chatStickDeviceLabel;
+@property(nonatomic, strong) NSButton *chatStickPasteLastButton;
+@property(nonatomic, copy) NSString *chatStickConnectionState;
+@property(nonatomic, copy) NSString *chatStickTransportState;
+@property(nonatomic, copy) NSString *chatStickDeviceName;
+@property(nonatomic, assign) BOOL chatStickLastResultIsAvailable;
+
 // ASR fields
 @property(nonatomic, strong) NSPopUpButton *asrProviderPopup;
 @property(nonatomic, strong) NSTextField *asrAppKeyField;
@@ -824,7 +837,7 @@ static void ensureCustomHotkeyInPopup(NSPopUpButton *popup, NSString *value) {
                           NSWindowStyleMaskMiniaturizable
                   backing:NSBackingStoreBuffered
                     defer:YES];
-  window.title = @"Koe Settings";
+  window.title = @"Chat Stick Koe Settings";
   window.toolbarStyle = NSWindowToolbarStylePreference;
 
   self = [super initWithWindow:window];
@@ -840,12 +853,26 @@ static void ensureCustomHotkeyInPopup(NSPopUpButton *popup, NSString *value) {
 
 - (void)showWindow:(id)sender {
   if (!self.currentPaneIdentifier) {
-    [self switchToPane:kToolbarASR];
+    [self switchToPane:kToolbarChatStick];
   }
   [self loadCurrentValues];
   [self.window center];
   [self.window makeKeyAndOrderFront:sender];
   [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)updateChatStickState:(NSString *)state
+                   transport:(NSString *)transport
+                  deviceName:(NSString *)deviceName
+       lastResultIsAvailable:(BOOL)lastResultIsAvailable {
+  self.chatStickConnectionState = state ?: @"Disconnected";
+  self.chatStickTransportState = transport ?: @"Disconnected";
+  self.chatStickDeviceName = deviceName;
+  self.chatStickLastResultIsAvailable = lastResultIsAvailable;
+  self.chatStickConnectionLabel.stringValue = self.chatStickConnectionState;
+  self.chatStickTransportLabel.stringValue = self.chatStickTransportState;
+  self.chatStickDeviceLabel.stringValue = deviceName.length ? deviceName : @"Scanning for Chat Stick";
+  self.chatStickPasteLastButton.enabled = lastResultIsAvailable;
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
@@ -860,14 +887,14 @@ static void ensureCustomHotkeyInPopup(NSPopUpButton *popup, NSString *value) {
       [[NSToolbar alloc] initWithIdentifier:@"KoeSettingsToolbar"];
   toolbar.delegate = self;
   toolbar.displayMode = NSToolbarDisplayModeIconAndLabel;
-  toolbar.selectedItemIdentifier = kToolbarASR;
+  toolbar.selectedItemIdentifier = kToolbarChatStick;
   self.window.toolbar = toolbar;
 }
 
 - (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:
     (NSToolbar *)toolbar {
   return @[
-    kToolbarASR, kToolbarLLM, kToolbarOverlay, kToolbarHotkey,
+    kToolbarChatStick, kToolbarASR, kToolbarLLM, kToolbarOverlay, kToolbarHotkey,
     kToolbarDictionary, kToolbarSystemPrompt, kToolbarTemplates, kToolbarAbout
   ];
 }
@@ -875,7 +902,7 @@ static void ensureCustomHotkeyInPopup(NSPopUpButton *popup, NSString *value) {
 - (NSArray<NSToolbarItemIdentifier> *)toolbarDefaultItemIdentifiers:
     (NSToolbar *)toolbar {
   return @[
-    kToolbarASR, kToolbarLLM, kToolbarOverlay, kToolbarHotkey,
+    kToolbarChatStick, kToolbarASR, kToolbarLLM, kToolbarOverlay, kToolbarHotkey,
     kToolbarDictionary, kToolbarSystemPrompt, kToolbarTemplates, kToolbarAbout
   ];
 }
@@ -883,7 +910,7 @@ static void ensureCustomHotkeyInPopup(NSPopUpButton *popup, NSString *value) {
 - (NSArray<NSToolbarItemIdentifier> *)toolbarSelectableItemIdentifiers:
     (NSToolbar *)toolbar {
   return @[
-    kToolbarASR, kToolbarLLM, kToolbarOverlay, kToolbarHotkey,
+    kToolbarChatStick, kToolbarASR, kToolbarLLM, kToolbarOverlay, kToolbarHotkey,
     kToolbarDictionary, kToolbarSystemPrompt, kToolbarTemplates, kToolbarAbout
   ];
 }
@@ -896,7 +923,11 @@ static void ensureCustomHotkeyInPopup(NSPopUpButton *popup, NSString *value) {
   item.target = self;
   item.action = @selector(toolbarItemClicked:);
 
-  if ([itemIdentifier isEqualToString:kToolbarASR]) {
+  if ([itemIdentifier isEqualToString:kToolbarChatStick]) {
+    item.label = @"Chat Stick";
+    item.image = [NSImage imageWithSystemSymbolName:@"wave.3.right"
+                         accessibilityDescription:@"Chat Stick"];
+  } else if ([itemIdentifier isEqualToString:kToolbarASR]) {
     item.label = @"ASR";
     item.image = [NSImage imageWithSystemSymbolName:@"mic.fill"
                            accessibilityDescription:@"ASR"];
@@ -958,7 +989,9 @@ static void ensureCustomHotkeyInPopup(NSPopUpButton *popup, NSString *value) {
 
   // Build new pane
   NSView *paneView;
-  if ([identifier isEqualToString:kToolbarASR]) {
+  if ([identifier isEqualToString:kToolbarChatStick]) {
+    paneView = [self buildChatStickPane];
+  } else if ([identifier isEqualToString:kToolbarASR]) {
     paneView = [self buildAsrPane];
   } else if ([identifier isEqualToString:kToolbarLLM]) {
     paneView = [self buildLlmPane];
@@ -1008,6 +1041,78 @@ static void ensureCustomHotkeyInPopup(NSPopUpButton *popup, NSString *value) {
 }
 
 // ─── Build Panes ────────────────────────────────────────────────────
+
+- (NSView *)buildChatStickPane {
+  CGFloat paneWidth = 600;
+  CGFloat contentHeight = 360;
+  CGFloat contentX = 32;
+  CGFloat labelWidth = 126;
+  CGFloat fieldX = contentX + labelWidth + 16;
+  NSView *pane = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, paneWidth, contentHeight)];
+  [self applySettingsPaneBackgroundToView:pane];
+
+  NSTextField *description = [self addSettingsDescriptionText:
+      @"Use the Chat Stick as Koe's private audio source. Wi-Fi is preferred automatically, with Bluetooth fallback."
+                                                        toPane:pane
+                                                          topY:contentHeight - 26
+                                                             x:contentX
+                                                         width:paneWidth - 2 * contentX];
+  CGFloat y = NSMinY(description.frame) - 34;
+
+  [pane addSubview:[self formLabel:@"Input source" frame:NSMakeRect(contentX, y, labelWidth, 22)]];
+  self.chatStickInputSourceControl = [[NSSegmentedControl alloc]
+      initWithFrame:NSMakeRect(fieldX, y - 2, 300, 26)];
+  self.chatStickInputSourceControl.segmentCount = 2;
+  [self.chatStickInputSourceControl setLabel:@"Chat Stick" forSegment:0];
+  [self.chatStickInputSourceControl setLabel:@"Mac microphone" forSegment:1];
+  self.chatStickInputSourceControl.target = self;
+  self.chatStickInputSourceControl.action = @selector(chatStickInputSourceChanged:);
+  [pane addSubview:self.chatStickInputSourceControl];
+  y -= 42;
+
+  [pane addSubview:[self formLabel:@"Connection" frame:NSMakeRect(contentX, y, labelWidth, 22)]];
+  self.chatStickConnectionLabel = [NSTextField labelWithString:@"Disconnected"];
+  self.chatStickConnectionLabel.frame = NSMakeRect(fieldX, y, 300, 22);
+  [pane addSubview:self.chatStickConnectionLabel];
+  y -= 32;
+
+  [pane addSubview:[self formLabel:@"Transport" frame:NSMakeRect(contentX, y, labelWidth, 22)]];
+  self.chatStickTransportLabel = [NSTextField labelWithString:@"Disconnected"];
+  self.chatStickTransportLabel.frame = NSMakeRect(fieldX, y, 300, 22);
+  [pane addSubview:self.chatStickTransportLabel];
+  y -= 32;
+
+  [pane addSubview:[self formLabel:@"Remembered device" frame:NSMakeRect(contentX, y, labelWidth, 22)]];
+  self.chatStickDeviceLabel = [NSTextField labelWithString:@"Scanning for Chat Stick"];
+  self.chatStickDeviceLabel.frame = NSMakeRect(fieldX, y, 360, 22);
+  self.chatStickDeviceLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  [pane addSubview:self.chatStickDeviceLabel];
+  y -= 42;
+
+  [pane addSubview:[self formLabel:@"Delivery" frame:NSMakeRect(contentX, y, labelWidth, 22)]];
+  self.chatStickDeliveryControl = [[NSSegmentedControl alloc]
+      initWithFrame:NSMakeRect(fieldX, y - 2, 300, 26)];
+  self.chatStickDeliveryControl.segmentCount = 2;
+  [self.chatStickDeliveryControl setLabel:@"Paste automatically" forSegment:0];
+  [self.chatStickDeliveryControl setLabel:@"Copy only" forSegment:1];
+  self.chatStickDeliveryControl.target = self;
+  self.chatStickDeliveryControl.action = @selector(chatStickDeliveryChanged:);
+  [pane addSubview:self.chatStickDeliveryControl];
+  y -= 54;
+
+  NSButton *reconnect = [NSButton buttonWithTitle:@"Reconnect" target:self action:@selector(reconnectChatStick:)];
+  reconnect.frame = NSMakeRect(contentX, y, 100, 30);
+  [pane addSubview:reconnect];
+  NSButton *forget = [NSButton buttonWithTitle:@"Forget device" target:self action:@selector(forgetChatStick:)];
+  forget.frame = NSMakeRect(contentX + 110, y, 110, 30);
+  [pane addSubview:forget];
+  self.chatStickPasteLastButton = [NSButton buttonWithTitle:@"Paste last result"
+                                                     target:self
+                                                     action:@selector(pasteLastChatStickResult:)];
+  self.chatStickPasteLastButton.frame = NSMakeRect(contentX + 230, y, 130, 30);
+  [pane addSubview:self.chatStickPasteLastButton];
+  return pane;
+}
 
 - (NSView *)buildAsrPane {
   CGFloat paneWidth = 600;
@@ -5203,7 +5308,16 @@ static void appleSpeechInstallCallback(void *ctx, int32_t eventType,
 - (void)loadValuesForPane:(NSString *)identifier {
   NSString *dir = configDirPath();
 
-  if ([identifier isEqualToString:kToolbarASR]) {
+  if ([identifier isEqualToString:kToolbarChatStick]) {
+    self.chatStickInputSourceControl.selectedSegment =
+        SPChatStickSavedInputSource() == SPChatStickInputSourceChatStick ? 0 : 1;
+    self.chatStickDeliveryControl.selectedSegment =
+        SPChatStickSavedDeliveryMode() == SPChatStickDeliveryModePasteAutomatically ? 0 : 1;
+    [self updateChatStickState:self.chatStickConnectionState ?: @"Disconnected"
+                     transport:self.chatStickTransportState ?: @"Disconnected"
+                    deviceName:self.chatStickDeviceName
+         lastResultIsAvailable:self.chatStickLastResultIsAvailable];
+  } else if ([identifier isEqualToString:kToolbarASR]) {
     NSString *provider = configGet(@"asr.provider");
     if (provider.length == 0)
       provider = @"doubaoime";
@@ -5489,6 +5603,34 @@ static void appleSpeechInstallCallback(void *ctx, int32_t eventType,
                                                                         : -1)];
     self.loadedTemplatesSnapshot = [[self serializedTemplatesData] copy];
   }
+}
+
+- (void)chatStickInputSourceChanged:(NSSegmentedControl *)sender {
+  SPChatStickInputSource source = sender.selectedSegment == 0
+      ? SPChatStickInputSourceChatStick
+      : SPChatStickInputSourceMacMicrophone;
+  SPChatStickSaveInputSource(source);
+  [self.delegate setupWizardDidSelectChatStickInputSource:source];
+}
+
+- (void)chatStickDeliveryChanged:(NSSegmentedControl *)sender {
+  SPChatStickDeliveryMode mode = sender.selectedSegment == 0
+      ? SPChatStickDeliveryModePasteAutomatically
+      : SPChatStickDeliveryModeCopyOnly;
+  SPChatStickSaveDeliveryMode(mode);
+  [self.delegate setupWizardDidSelectChatStickDeliveryMode:mode];
+}
+
+- (void)reconnectChatStick:(id)sender {
+  [self.delegate setupWizardDidRequestChatStickReconnect];
+}
+
+- (void)forgetChatStick:(id)sender {
+  [self.delegate setupWizardDidRequestChatStickForget];
+}
+
+- (void)pasteLastChatStickResult:(id)sender {
+  [self.delegate setupWizardDidRequestPasteLastResult];
 }
 
 - (void)saveConfig:(id)sender {

@@ -16,15 +16,15 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Koe</string>
+	<string>Chat Stick Koe</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleDisplayName</key>
-	<string>Koe</string>
+	<string>Chat Stick Koe</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.26</string>
+	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>27</string>
+	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>LSApplicationCategoryType</key>
@@ -32,22 +32,14 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Koe needs microphone access to capture your speech for voice input.</string>
+	<string>Chat Stick Koe uses the Mac microphone only when you select it as the input source.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Koe uses Bluetooth to connect to your Chat Stick and receive audio.</string>
+	<string>Chat Stick Koe uses Bluetooth to reconnect to your Chat Stick and receive audio.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Koe uses your local network to receive authenticated audio from your Chat Stick.</string>
+	<string>Chat Stick Koe uses your local network to receive authenticated audio from your Chat Stick.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Koe uses on-device speech recognition to transcribe your voice input.</string>
+	<string>Chat Stick Koe uses speech recognition to transcribe your voice input.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
-	<key>SUFeedURL</key>
-	<string>$(APP_APPCAST_URL)</string>
-	<key>SUPublicEDKey</key>
-	<string></string>
-	<key>SUEnableAutomaticChecks</key>
-	<true/>
-	<key>SUScheduledCheckInterval</key>
-	<integer>21600</integer>
 </dict>
 </plist>

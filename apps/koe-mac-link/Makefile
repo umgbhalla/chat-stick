@@ -19,7 +19,7 @@ build-xcode:
 	cd KoeApp && xcodebuild -project Koe.xcodeproj -scheme Koe -configuration Release -skipPackagePluginValidation -skipMacroValidation ARCHS=$(XCODE_ARCH) build
 
 install-cli:
-	@APP_ROOT=$$(xcodebuild -project KoeApp/Koe.xcodeproj -scheme Koe -configuration Release -showBuildSettings 2>/dev/null | grep ' TARGET_BUILD_DIR' | head -1 | awk '{print $$3}')/Koe.app; \
+	@APP_ROOT=$$(xcodebuild -project KoeApp/Koe.xcodeproj -scheme Koe -configuration Release -showBuildSettings 2>/dev/null | grep ' TARGET_BUILD_DIR' | head -1 | awk '{print $$3}')/'Chat Stick Koe.app'; \
 	APP_DIR="$$APP_ROOT/Contents/MacOS"; \
 	cp target/$(ARCH)/release/koe "$$APP_DIR/koe-cli"; \
 	chmod +x "$$APP_DIR/koe-cli"; \
@@ -35,20 +35,20 @@ install-cli:
 	echo "Installed koe-cli into $$APP_DIR and re-signed $$APP_ROOT"
 
 install-app:
-	@APP_ROOT=$$(xcodebuild -project KoeApp/Koe.xcodeproj -scheme Koe -configuration Release -showBuildSettings 2>/dev/null | grep ' TARGET_BUILD_DIR' | head -1 | awk '{print $$3}')/Koe.app; \
+	@APP_ROOT=$$(xcodebuild -project KoeApp/Koe.xcodeproj -scheme Koe -configuration Release -showBuildSettings 2>/dev/null | grep ' TARGET_BUILD_DIR' | head -1 | awk '{print $$3}')/'Chat Stick Koe.app'; \
 	if [ ! -d "$$APP_ROOT" ]; then \
 		echo "Release app not found at $$APP_ROOT. Run 'make build' or 'make build-mlx' first."; \
 		exit 1; \
 	fi; \
 	codesign --verify --deep --strict --verbose=2 "$$APP_ROOT"; \
-	rm -rf "/Applications/Koe.app"; \
-	ditto "$$APP_ROOT" "/Applications/Koe.app"; \
-	codesign --verify --deep --strict --verbose=2 "/Applications/Koe.app"; \
-	echo "Installed /Applications/Koe.app from $$APP_ROOT"
+	rm -rf "/Applications/Chat Stick Koe.app"; \
+	ditto "$$APP_ROOT" "/Applications/Chat Stick Koe.app"; \
+	codesign --verify --deep --strict --verbose=2 "/Applications/Chat Stick Koe.app"; \
+	echo "Installed /Applications/Chat Stick Koe.app from $$APP_ROOT"
 
 clean:
 	cargo clean
 	cd KoeApp && xcodebuild -project Koe.xcodeproj -scheme Koe clean
 
 run:
-	open "$$(xcodebuild -project KoeApp/Koe.xcodeproj -scheme Koe -configuration Debug -showBuildSettings 2>/dev/null | grep ' BUILD_DIR' | head -1 | awk '{print $$3}')/Debug/Koe.app"
+	open "$$(xcodebuild -project KoeApp/Koe.xcodeproj -scheme Koe -configuration Debug -showBuildSettings 2>/dev/null | grep ' BUILD_DIR' | head -1 | awk '{print $$3}')/Debug/Chat Stick Koe.app"

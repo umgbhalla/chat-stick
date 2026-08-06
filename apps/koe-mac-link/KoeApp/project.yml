@@ -10,13 +10,9 @@ packages:
     path: ../Packages/KoeMLX
   KoeAppleSpeech:
     path: ../Packages/KoeAppleSpeech
-  Sparkle:
-    url: https://github.com/sparkle-project/Sparkle
-    from: "2.9.4"
-
 settings:
   base:
-    PRODUCT_BUNDLE_IDENTIFIER: nz.owo.koe
+    PRODUCT_BUNDLE_IDENTIFIER: com.umgbhalla.chatstick.koe
     MACOSX_DEPLOYMENT_TARGET: "14.0"
     ENABLE_HARDENED_RUNTIME: YES
 
@@ -33,7 +29,7 @@ targetTemplates:
       base:
         INFOPLIST_FILE: Koe/Info.plist
         CODE_SIGN_ENTITLEMENTS: Koe/Koe.entitlements
-        PRODUCT_NAME: Koe
+        PRODUCT_NAME: Chat Stick Koe
         HEADER_SEARCH_PATHS:
           - "$(inherited)"
           - "$(SRCROOT)/../koe-core/target"
@@ -72,12 +68,9 @@ targets:
     settings:
       base:
         SWIFT_VERSION: "5.9"
-        APP_APPCAST_URL: "https://raw.githubusercontent.com/missuo/koe/main/docs/appcast.xml"
     dependencies:
       - package: KoeAppleSpeech
         product: KoeAppleSpeech
-      - package: Sparkle
-        product: Sparkle
     preBuildScripts:
       - name: Build Rust Library
         script: |
@@ -97,14 +90,11 @@ targets:
     settings:
       base:
         SWIFT_VERSION: "5.9"
-        APP_APPCAST_URL: "https://raw.githubusercontent.com/missuo/koe/main/docs/appcast-mlx.xml"
     dependencies:
       - package: KoeMLX
         product: KoeMLX
       - package: KoeAppleSpeech
         product: KoeAppleSpeech
-      - package: Sparkle
-        product: Sparkle
     preBuildScripts:
       - name: Build Rust Library
         script: |
@@ -133,10 +123,11 @@ targets:
       - path: Koe/ChatStick/SPMacLinkProtocol.m
       - path: Koe/ChatStick/SPChatStickLinkManagerTests.m
       - path: Koe/ChatStick/SPChatStickLinkManager.m
+      - path: Koe/ChatStick/SPChatStickInputRouter.m
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: nz.owo.koe.logic-tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.umgbhalla.chatstick.koe.logic-tests
         CLANG_ENABLE_OBJC_ARC: YES
     frameworks:
       - XCTest

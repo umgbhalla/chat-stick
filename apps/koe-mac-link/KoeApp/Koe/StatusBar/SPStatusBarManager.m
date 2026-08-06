@@ -25,6 +25,8 @@ static const CGFloat kIconSize = 18.0;
 @property (nonatomic, strong) NSMenuItem *notificationPermissionItem;
 @property (nonatomic, strong) NSMenuItem *speechRecognitionPermissionItem;
 @property (nonatomic, strong) NSMenuItem *hotkeyDisplayItem;
+@property (nonatomic, strong) NSMenuItem *chatStickConnectionItem;
+@property (nonatomic, strong) NSMenuItem *chatStickTransportItem;
 @property (nonatomic, strong) NSMenuItem *statsCountItem;
 @property (nonatomic, strong) NSMenuItem *statsTimeItem;
 @property (nonatomic, strong) NSMenuItem *statsSpeedItem;
@@ -272,6 +274,24 @@ static NSString *displayNameForHotkeyValue(NSString *value) {
 
     [menu addItem:[NSMenuItem separatorItem]];
 
+    NSMenuItem *chatStickHeader = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
+    chatStickHeader.view = [self headerViewWithTitle:@"Chat Stick"];
+    [menu addItem:chatStickHeader];
+
+    self.chatStickConnectionItem = [[NSMenuItem alloc] initWithTitle:@"  Connection: Disconnected"
+                                                              action:nil
+                                                       keyEquivalent:@""];
+    self.chatStickConnectionItem.enabled = NO;
+    [menu addItem:self.chatStickConnectionItem];
+
+    self.chatStickTransportItem = [[NSMenuItem alloc] initWithTitle:@"  Transport: Disconnected"
+                                                             action:nil
+                                                      keyEquivalent:@""];
+    self.chatStickTransportItem.enabled = NO;
+    [menu addItem:self.chatStickTransportItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
     // Statistics section
     NSMenuItem *statsHeader = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
     statsHeader.view = [self headerViewWithTitle:KoeLocalizedString(@"statusBar.section.statistics")];
@@ -360,14 +380,6 @@ static NSString *displayNameForHotkeyValue(NSString *value) {
                                                 keyEquivalent:@""];
     openConfig.target = self;
     [menu addItem:openConfig];
-
-    NSMenuItem *checkForUpdates = [[NSMenuItem alloc] initWithTitle:KoeLocalizedString(@"statusBar.menu.checkUpdates")
-                                                             action:@selector(checkForUpdates:)
-                                                      keyEquivalent:@""];
-    checkForUpdates.target = self;
-    [menu addItem:checkForUpdates];
-
-    [menu addItem:[NSMenuItem separatorItem]];
 
     NSMenuItem *loginItem = [[NSMenuItem alloc] initWithTitle:KoeLocalizedString(@"statusBar.menu.launchAtLogin")
                                                       action:@selector(toggleLaunchAtLogin:)
@@ -792,6 +804,11 @@ static NSString *displayNameForHotkeyValue(NSString *value) {
     }
 }
 
+- (void)updateChatStickState:(NSString *)state transport:(NSString *)transport {
+    self.chatStickConnectionItem.title = [NSString stringWithFormat:@"  Connection: %@", state ?: @"Disconnected"];
+    self.chatStickTransportItem.title = [NSString stringWithFormat:@"  Transport: %@", transport ?: @"Disconnected"];
+}
+
 #pragma mark - Animations
 
 - (void)startRecordingAnimation {
@@ -842,12 +859,6 @@ static NSString *displayNameForHotkeyValue(NSString *value) {
 - (void)reloadConfig:(id)sender {
     if ([self.delegate respondsToSelector:@selector(statusBarDidSelectReloadConfig)]) {
         [self.delegate statusBarDidSelectReloadConfig];
-    }
-}
-
-- (void)checkForUpdates:(id)sender {
-    if ([self.delegate respondsToSelector:@selector(statusBarDidSelectCheckForUpdates)]) {
-        [self.delegate statusBarDidSelectCheckForUpdates];
     }
 }
 
