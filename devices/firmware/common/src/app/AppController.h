@@ -404,8 +404,11 @@ private:
   /// Enable or disable the network-dependent services.
   void setNetworkEnabled(bool enabled);
 
-  /// Persist and activate the push-to-talk destination.
-  void activateInputMode(InputMode mode);
+  /// Persist and activate the push-to-talk destination when no turn owns it.
+  bool activateInputMode(InputMode mode);
+
+  /// Surface why a mode/service change is blocked by an in-flight turn.
+  void showPendingInputTurnNotice();
 
   /// Transition the app state and optionally replace status/error text.
   void setAppState(AppState state, const String &status = "",

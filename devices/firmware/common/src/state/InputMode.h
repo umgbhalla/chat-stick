@@ -6,6 +6,13 @@ enum class InputMode : uint8_t { Chat, BleKeyboard, MacLink };
 
 enum class InputRoute : uint8_t { Reject, LiveSession, MacLink };
 
+struct InputModeChangePlan {
+  bool accepted = false;
+  bool changed = false;
+  bool disconnectLive = false;
+  bool connectLive = false;
+};
+
 constexpr InputMode inputModeFromStoredByte(uint8_t stored) {
   return stored <= static_cast<uint8_t>(InputMode::MacLink)
              ? static_cast<InputMode>(stored)
@@ -27,6 +34,25 @@ constexpr InputRoute selectInputRoute(InputMode mode, bool liveReady,
 
 constexpr bool shouldDeliverTranscriptToKeyboard(InputMode turnMode) {
   return turnMode == InputMode::BleKeyboard;
+}
+
+constexpr bool canChangeInputMode(InputMode current, InputMode requested,
+                                  bool turnPinned) {
+  return current == requested || !turnPinned;
+}
+
+constexpr InputModeChangePlan planInputModeChange(InputMode current,
+                                                  InputMode requested,
+                                                  bool turnPinned,
+                                                  bool wifiConnected) {
+  if (!canChangeInputMode(current, requested, turnPinned)) {
+    return {};
+  }
+  if (current == requested) {
+    return {true, false, false, false};
+  }
+  return {true, true, requested == InputMode::MacLink,
+          current == InputMode::MacLink && wifiConnected};
 }
 
 struct InputTurnTerminal {

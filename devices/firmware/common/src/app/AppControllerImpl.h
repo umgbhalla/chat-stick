@@ -529,21 +529,36 @@ void AppController::setNetworkEnabled(bool enabled) {
   _wifi.disconnect();
 }
 
-void AppController::activateInputMode(InputMode mode) {
-  if (_inputMode == mode) {
-    return;
+bool AppController::activateInputMode(InputMode mode) {
+  const InputModeChangePlan plan = planInputModeChange(
+      _inputMode, mode, _turnInputModePinned, _wifi.isConnected());
+  if (!plan.accepted) {
+    showPendingInputTurnNotice();
+    return false;
   }
-  const InputMode previous = _inputMode;
+  if (!plan.changed) {
+    return true;
+  }
   _inputMode = mode;
   _settings.setInputMode(mode);
   _showLastDictation = false;
   resetBodyPage();
-  if (mode == InputMode::MacLink) {
+  if (plan.disconnectLive) {
     _live.disconnect();
     setAppState(AppState::Ready, "Ready");
-  } else if (previous == InputMode::MacLink && _wifi.isConnected()) {
+  } else if (plan.connectLive) {
     setAppState(AppState::Connecting, "Connecting...");
     _live.connect();
+  }
+  _screenDirty = true;
+  return true;
+}
+
+void AppController::showPendingInputTurnNotice() {
+  Log::client("Input", "mode change rejected: turn still pending");
+  _statusText = "Finish current transcription first";
+  if (_appRegion == AppRegion::Menu) {
+    closeMenu();
   }
   _screenDirty = true;
 }
@@ -1144,9 +1159,15 @@ void AppController::selectCurrentMenuItem() {
       return;
     }
     if (_menuSelection == 2) {
+      if (_turnInputModePinned) {
+        showPendingInputTurnNotice();
+        return;
+      }
       if (_bleKeyboard.enabled()) {
         if (_inputMode == InputMode::BleKeyboard) {
-          activateInputMode(InputMode::Chat);
+          if (!activateInputMode(InputMode::Chat)) {
+            return;
+          }
         }
         _showLastDictation = false;
         _bleKeyboard.disable();
@@ -1174,6 +1195,10 @@ void AppController::selectCurrentMenuItem() {
       return;
     }
     if (_menuSelection == 2) {
+      if (_turnInputModePinned) {
+        showPendingInputTurnNotice();
+        return;
+      }
       if (_bleKeyboard.enabled()) {
         _bleKeyboard.disable();
         _settings.setBleKeyboardEnabled(false);
@@ -2380,9 +2405,15 @@ String AppController::buildBodyText() const {
     return "Listening... Release the talk button to send.";
 
   case AppState::Thinking:
+    if (_statusText == "Finish current transcription first") {
+      return _statusText;
+    }
     return _dictationOnlyTurn ? "Transcribing..." : "Thinking...";
 
   case AppState::Playing:
+    if (_statusText == "Finish current transcription first") {
+      return _statusText;
+    }
     return "Speaking... Hold the talk button to interrupt.";
 
   case AppState::ConfirmReset:

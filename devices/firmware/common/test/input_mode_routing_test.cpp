@@ -43,6 +43,20 @@ int main() {
                dictationOnly);
   assert(commitInputTurn(callbackTurnMode, turnPinned, dictationOnly));
   persistedMode = InputMode::MacLink;
+
+  InputMode activeMode = InputMode::BleKeyboard;
+  bool liveDisconnected = false;
+  InputModeChangePlan blocked = planInputModeChange(
+      activeMode, InputMode::MacLink, turnPinned, true);
+  assert(!canChangeInputMode(activeMode, InputMode::MacLink, turnPinned));
+  assert(!blocked.accepted && !blocked.disconnectLive);
+  if (blocked.accepted) {
+    activeMode = InputMode::MacLink;
+    liveDisconnected = blocked.disconnectLive;
+  }
+  assert(activeMode == InputMode::BleKeyboard);
+  assert(!liveDisconnected);
+
   InputTurnTerminal success = consumeInputTurn(
       callbackTurnMode, turnPinned, dictationOnly);
   assert(success.active && success.mode == InputMode::BleKeyboard);
@@ -50,6 +64,9 @@ int main() {
   assert(shouldDisplayLiveError(success, persistedMode));
   assert(!turnPinned && !dictationOnly);
   assert(callbackTurnMode == InputMode::Chat);
+  InputModeChangePlan afterSuccess = planInputModeChange(
+      activeMode, InputMode::MacLink, turnPinned, true);
+  assert(afterSuccess.accepted && afterSuccess.disconnectLive);
 
   // A second terminal callback cannot reuse the consumed HID pin, and a new
   // Chat turn is not contaminated by the previous keyboard turn.
@@ -66,6 +83,9 @@ int main() {
   assert(error.active && error.keyboard);
   assert(shouldDisplayLiveError(error, persistedMode));
   assert(!turnPinned && !dictationOnly);
+  InputModeChangePlan afterError = planInputModeChange(
+      activeMode, InputMode::MacLink, turnPinned, true);
+  assert(afterError.accepted && afterError.disconnectLive);
 
   pinInputTurn(InputMode::Chat, callbackTurnMode, turnPinned,
                dictationOnly);
