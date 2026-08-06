@@ -7,167 +7,215 @@
 
 using namespace MacLinkProtocol;
 
+namespace {
+void makeBleReady(CallbackInbox &callbacks, OwnerState &owner,
+                  CaptureInbox &capture) {
+  publishBleConnected(callbacks);
+  publishBleSecurity(callbacks, true);
+  publishSubscription(callbacks, Subscription::Events, true);
+  publishSubscription(callbacks, Subscription::Audio, true);
+  publishSelection(callbacks, Transport::Bluetooth);
+  owner.applyCallbacks(callbacks, capture);
+}
+
+void makeWiFiReady(CallbackInbox &callbacks, OwnerState &owner,
+                   CaptureInbox &capture) {
+  publishBleConnected(callbacks);
+  publishBleSecurity(callbacks, true);
+  publishSubscription(callbacks, Subscription::Events, true);
+  publishSubscription(callbacks, Subscription::Audio, true);
+  owner.applyCallbacks(callbacks, capture);
+  owner.setTcpAuthenticated(true, capture);
+  publishSelection(callbacks, Transport::WiFi);
+  owner.applyCallbacks(callbacks, capture);
+}
+
+OwnerAction next(OwnerState &owner, CaptureInbox &capture,
+                 size_t bleValueSize = kMaxGattAttributeSize) {
+  return owner.nextAction(capture, bleValueSize);
+}
+
+void finish(OwnerState &owner, CaptureInbox &capture,
+            const OwnerAction &action) {
+  assert(action.target != IoTarget::None);
+  owner.completeAction(capture, IoResult::Success, action.size);
+}
+
+FrameType tcpType(const OwnerAction &action) {
+  assert(action.target == IoTarget::Tcp && action.size >= 6);
+  return static_cast<FrameType>(action.bytes[5]);
+}
+
+FrameType bleType(const OwnerAction &action) {
+  assert((action.target == IoTarget::BleEvents ||
+          action.target == IoTarget::BleAudio) &&
+         action.size >= kBleFragmentHeaderSize + 2);
+  return static_cast<FrameType>(action.bytes[kBleFragmentHeaderSize + 1]);
+}
+
+void finishCurrentFrame(OwnerState &owner, CaptureInbox &capture,
+                        size_t bleValueSize = kMaxGattAttributeSize) {
+  OwnerAction action = next(owner, capture, bleValueSize);
+  assert(action.target != IoTarget::None);
+  do {
+    finish(owner, capture, action);
+    action = owner.hasPendingAction() ? next(owner, capture, bleValueSize)
+                                      : OwnerAction{};
+  } while (action.target != IoTarget::None);
+}
+
+void ownerModelChecks() {
+  const uint8_t firstPcm[] = {1, 2, 3, 4};
+  const uint8_t secondPcm[] = {5, 6, 7, 8};
+
+  // START and two AUDIO admissions drain in strict FIFO order.
+  CallbackInbox callbacks{};
+  CaptureInbox capture{};
+  OwnerState owner{};
+  makeWiFiReady(callbacks, owner, capture);
+  assert(admitStart(capture, owner.view(), 77));
+  assert(admitAudio(capture, firstPcm, sizeof(firstPcm)));
+  assert(admitAudio(capture, secondPcm, sizeof(secondPcm)));
+  OwnerAction action = next(owner, capture);
+  assert(tcpType(action) == FrameType::Start);
+  finish(owner, capture, action);
+  action = next(owner, capture);
+  assert(tcpType(action) == FrameType::Audio);
+  assert(readU32(action.bytes + 12) == 0);
+  finish(owner, capture, action);
+  action = next(owner, capture);
+  assert(tcpType(action) == FrameType::Audio);
+  assert(readU32(action.bytes + 12) == 1);
+  finish(owner, capture, action);
+
+  // The third retained AUDIO latches exactly one CANCEL and rejects later
+  // AUDIO without allocating a third slot.
+  assert(admitAudio(capture, firstPcm, sizeof(firstPcm)));
+  assert(admitAudio(capture, secondPcm, sizeof(secondPcm)));
+  assert(!admitAudio(capture, firstPcm, sizeof(firstPcm)));
+  assert(capture.audioCount == kMaxPendingAudioFrames);
+  assert(capture.terminal == TerminalIntent::Cancel);
+  assert(!admitAudio(capture, firstPcm, sizeof(firstPcm)));
+  assert(!admitStop(capture));
+  action = next(owner, capture);
+  finish(owner, capture, action);
+  action = next(owner, capture);
+  finish(owner, capture, action);
+  action = next(owner, capture);
+  assert(tcpType(action) == FrameType::Cancel);
+  finish(owner, capture, action);
+  assert(!owner.view().sessionActive);
+  assert(next(owner, capture).target == IoTarget::None);
+
+  // TCP partial writes and EAGAIN retain the same frame before STOP.
+  assert(admitStart(capture, owner.view(), 78));
+  action = next(owner, capture);
+  finish(owner, capture, action);
+  assert(admitAudio(capture, firstPcm, sizeof(firstPcm)));
+  assert(admitStop(capture));
+  action = next(owner, capture);
+  assert(tcpType(action) == FrameType::Audio);
+  owner.completeAction(capture, IoResult::Success, 5);
+  const OwnerAction partial = next(owner, capture);
+  assert(partial.bytes == action.bytes + 5);
+  owner.completeAction(capture, IoResult::WouldBlock, 0);
+  const OwnerAction retry = next(owner, capture);
+  assert(retry.bytes == partial.bytes && retry.size == partial.size);
+  finish(owner, capture, retry);
+  action = next(owner, capture);
+  assert(tcpType(action) == FrameType::Stop);
+
+  // A partial STOP followed by Wi-Fi loss abandons the old TX and admits a
+  // fresh later START on BLE; the old session never splices transports.
+  owner.completeAction(capture, IoResult::Success, 4);
+  owner.tcpLost(capture);
+  assert(!owner.view().sessionActive);
+  assert(owner.view().selected == Transport::Bluetooth);
+  assert(next(owner, capture).target == IoTarget::None);
+  assert(admitStart(capture, owner.view(), 79));
+  action = next(owner, capture);
+  assert(action.target == IoTarget::BleEvents);
+  assert(bleType(action) == FrameType::Start);
+  finish(owner, capture, action);
+
+  // A disconnect published during a BLE notify is applied before the next
+  // fragment, so no later fragment is notified.
+  std::array<uint8_t, 64> longPcm{};
+  assert(admitAudio(capture, longPcm.data(), longPcm.size()));
+  action = next(owner, capture, 20);
+  assert(action.target == IoTarget::BleAudio);
+  publishBleDisconnected(callbacks);
+  finish(owner, capture, action);
+  owner.applyCallbacks(callbacks, capture);
+  assert(next(owner, capture, 20).target == IoTarget::None);
+  assert(!owner.view().sessionActive);
+  assert(owner.takeRotateToken());
+
+  // AUDIO unsubscribe cancels Bluetooth recording, but a Wi-Fi recording
+  // remains owned by Wi-Fi and continues without a mid-session splice.
+  callbacks = {};
+  capture = {};
+  owner = {};
+  makeBleReady(callbacks, owner, capture);
+  assert(admitStart(capture, owner.view(), 80));
+  finishCurrentFrame(owner, capture);
+  publishSubscription(callbacks, Subscription::Audio, false);
+  owner.applyCallbacks(callbacks, capture);
+  assert(!owner.view().sessionActive);
+
+  callbacks = {};
+  capture = {};
+  owner = {};
+  makeWiFiReady(callbacks, owner, capture);
+  assert(admitStart(capture, owner.view(), 81));
+  finishCurrentFrame(owner, capture);
+  publishSubscription(callbacks, Subscription::Audio, false);
+  owner.applyCallbacks(callbacks, capture);
+  assert(owner.view().sessionActive);
+  assert(owner.view().activeTransport == Transport::WiFi);
+
+  // Security and event loss both synchronously clear owner state at the next
+  // poll boundary and request TCP closure.
+  publishBleSecurity(callbacks, false);
+  owner.applyCallbacks(callbacks, capture);
+  assert(!owner.view().sessionActive && owner.takeCloseTcp());
+  makeWiFiReady(callbacks, owner, capture);
+  assert(admitStart(capture, owner.view(), 82));
+  finishCurrentFrame(owner, capture);
+  publishSubscription(callbacks, Subscription::Events, false);
+  owner.applyCallbacks(callbacks, capture);
+  assert(!owner.view().sessionActive && owner.takeCloseTcp());
+
+  // A disconnect/reconnect completed between polls still tears down the old
+  // session because the loss epoch is retained, then honors only a newer
+  // transport selection for a fresh START.
+  callbacks = {};
+  capture = {};
+  owner = {};
+  makeBleReady(callbacks, owner, capture);
+  assert(admitStart(capture, owner.view(), 83));
+  finishCurrentFrame(owner, capture);
+  publishBleDisconnected(callbacks);
+  publishBleConnected(callbacks);
+  publishBleSecurity(callbacks, true);
+  publishSubscription(callbacks, Subscription::Events, true);
+  publishSubscription(callbacks, Subscription::Audio, true);
+  publishSelection(callbacks, Transport::Bluetooth);
+  owner.applyCallbacks(callbacks, capture);
+  assert(!owner.view().sessionActive);
+  assert(owner.view().ready);
+  assert(owner.view().selected == Transport::Bluetooth);
+  assert(admitStart(capture, owner.view(), 84));
+}
+} // namespace
+
 int main() {
   assert(static_cast<uint8_t>(Transport::Bluetooth) == 1);
   assert(static_cast<uint8_t>(Transport::WiFi) == 2);
-  assert(audioBackpressureAction(0) == AudioBackpressureAction::SendNow);
-  assert(audioBackpressureAction(1) == AudioBackpressureAction::Queue);
-  assert(audioBackpressureAction(2) == AudioBackpressureAction::Overflow);
-  assert(stopQueueAction(0) == StopQueueAction::SendNow);
-  assert(stopQueueAction(1) == StopQueueAction::WaitForAudio);
-  assert(stopQueueAction(2) == StopQueueAction::WaitForAudio);
   assert(bleNotificationValueSize(517) == 512);
   assert(bleNotificationValueSize(23) == 20);
   assert(bleNotificationValueSize(3) == 0);
-  assert(activeSessionMustFail(true, Transport::WiFi,
-                               LinkTeardown::WiFi));
-  assert(!activeSessionMustFail(false, Transport::WiFi,
-                                LinkTeardown::WiFi));
-  assert(!activeSessionMustFail(true, Transport::Bluetooth,
-                                LinkTeardown::WiFi));
-  assert(activeSessionMustFail(true, Transport::WiFi,
-                               LinkTeardown::BleLink));
-  assert(activeSessionMustFail(true, Transport::Bluetooth,
-                               LinkTeardown::BleLink));
-  SessionState claimedState{};
-  setBleSecurity(claimedState, true);
-  setSubscription(claimedState, Subscription::Events, true);
-  setSubscription(claimedState, Subscription::Audio, true);
-  assert(selectTransport(claimedState, Transport::Bluetooth));
-  const SessionToken firstSession = beginSession(claimedState, 77);
-  assert(firstSession.admitted);
-  const AudioClaim firstAudioClaim = claimAudio(claimedState);
-  assert(firstAudioClaim.admitted && firstAudioClaim.sequence == 0);
-  assert(!beginSession(claimedState, 78).admitted);
-  const AudioClaim secondAudioClaim = claimAudio(claimedState);
-  assert(secondAudioClaim.admitted && secondAudioClaim.sequence == 1);
-  finishAudio(claimedState, firstAudioClaim.generation);
-  finishAudio(claimedState, secondAudioClaim.generation);
-  const TerminalClaim firstClaim =
-      claimTerminal(claimedState, firstSession.generation);
-  assert(firstClaim.claimed);
-  assert(firstClaim.transport == Transport::Bluetooth);
-  assert(firstClaim.sessionId == 77);
-  assert(firstClaim.nextAudioSequence == 2);
-  assert(!claimedState.active);
-  const TerminalClaim secondClaim =
-      claimTerminal(claimedState, firstSession.generation);
-  assert(!secondClaim.claimed);
-  finishTerminal(claimedState, firstClaim.generation);
-
-  // A stale STOP prepared for session A cannot terminate a newer session B.
-  const SessionToken sessionA = beginSession(claimedState, 100);
-  assert(sessionA.admitted);
-  const TerminalClaim endA =
-      claimTerminal(claimedState, sessionA.generation);
-  assert(endA.claimed);
-  finishTerminal(claimedState, endA.generation);
-  const SessionToken sessionB = beginSession(claimedState, 101);
-  assert(sessionB.admitted && sessionB.generation != sessionA.generation);
-  assert(!claimTerminal(claimedState, sessionA.generation).claimed);
-  assert(claimedState.active && claimedState.sessionId == 101);
-
-  // Stale AUDIO work from A cannot send, queue, or fail B. An admitted audio
-  // operation also keeps the next generation closed until it has returned.
-  const TerminalClaim endB =
-      claimTerminal(claimedState, sessionB.generation);
-  assert(endB.claimed);
-  finishTerminal(claimedState, endB.generation);
-  const SessionToken audioA = beginSession(claimedState, 200);
-  const AudioClaim audioLease = claimAudio(claimedState);
-  assert(audioLease.admitted);
-  const TerminalClaim stopAudioA =
-      claimTerminal(claimedState, audioA.generation);
-  assert(stopAudioA.claimed);
-  assert(canFinishAudio(claimedState, audioLease.generation));
-  finishTerminal(claimedState, stopAudioA.generation);
-  assert(!beginSession(claimedState, 201).admitted);
-  assert(!canContinueSession(claimedState, audioA.generation));
-  finishAudio(claimedState, audioLease.generation);
-  const SessionToken audioB = beginSession(claimedState, 201);
-  assert(audioB.admitted);
-  assert(!canContinueSession(claimedState, audioA.generation));
-  assert(!claimAudioContinuation(claimedState, audioA.generation));
-  assert(!claimTerminal(claimedState, audioA.generation).claimed);
-  assert(claimedState.active && claimedState.generation == audioB.generation);
-  const TerminalClaim endAudioB =
-      claimTerminal(claimedState, audioB.generation);
-  finishTerminal(claimedState, endAudioB.generation);
-
-  // Teardown closes admission and invalidates readiness before returning the
-  // old session's terminal claim, so a reentrant START cannot strand session B.
-  assert(selectTransport(claimedState, Transport::Bluetooth));
-  const SessionToken teardownA = beginSession(claimedState, 300);
-  assert(teardownA.admitted);
-  const TeardownClaim teardown =
-      beginTeardown(claimedState, LinkTeardown::BleLink);
-  assert(teardown.started && teardown.terminal.claimed);
-  assert(claimedState.tearingDown);
-  assert(!ready(claimedState));
-  assert(claimedState.selected == Transport::None);
-  assert(!beginSession(claimedState, 301).admitted);
-  finishTerminal(claimedState, teardown.terminal.generation);
-  finishTeardown(claimedState);
-  assert(!claimedState.tearingDown);
-  assert(!ready(claimedState));
-  assert(!beginSession(claimedState, 301).admitted);
-
-  // Link loss owns and completes an already-claimed terminal generation too;
-  // otherwise a queued Wi-Fi STOP would leave START admission closed forever.
-  setBleSecurity(claimedState, true);
-  setSubscription(claimedState, Subscription::Events, true);
-  setTcpAuthenticated(claimedState, true);
-  assert(selectTransport(claimedState, Transport::WiFi));
-  const SessionToken pendingStop = beginSession(claimedState, 400);
-  const TerminalClaim pendingStopClaim =
-      claimTerminal(claimedState, pendingStop.generation);
-  assert(pendingStopClaim.claimed);
-  assert(beginTerminalIo(claimedState, pendingStopClaim.generation));
-  const TeardownClaim pendingStopTeardown =
-      beginTeardown(claimedState, LinkTeardown::WiFi);
-  assert(pendingStopTeardown.started);
-  assert(pendingStopTeardown.waitingForTerminal);
-  assert(!pendingStopTeardown.terminal.claimed);
-  assert(claimedState.tearingDown);
-  assert(!beginSession(claimedState, 401).admitted);
-  const TeardownCompletion stopCompletion =
-      finishTerminal(claimedState, pendingStopClaim.generation);
-  assert(stopCompletion.ready);
-  assert(stopCompletion.teardown == LinkTeardown::WiFi);
-  assert(claimedState.tearingDown);
-  assert(!beginSession(claimedState, 401).admitted);
-  finishTeardown(claimedState);
-  assert(!claimedState.terminalPending);
-  assert(!ready(claimedState));
-  setBleSecurity(claimedState, true);
-  setSubscription(claimedState, Subscription::Events, true);
-  setTcpAuthenticated(claimedState, true);
-  assert(selectTransport(claimedState, Transport::WiFi));
-  const SessionToken restoredB = beginSession(claimedState, 401);
-  assert(restoredB.admitted);
-  const TerminalClaim restoredBEnd =
-      claimTerminal(claimedState, restoredB.generation);
-  finishTerminal(claimedState, restoredBEnd.generation);
-
-  // CANCEL has the same single-owner rule. Teardown waits, the original owner
-  // finishes once, and a duplicate finish cannot claim cleanup a second time.
-  setSubscription(claimedState, Subscription::Audio, true);
-  assert(selectTransport(claimedState, Transport::Bluetooth));
-  const SessionToken cancelA = beginSession(claimedState, 500);
-  const TerminalClaim cancelOwner =
-      claimTerminal(claimedState, cancelA.generation);
-  assert(beginTerminalIo(claimedState, cancelOwner.generation));
-  const TeardownClaim cancelTeardown =
-      beginTeardown(claimedState, LinkTeardown::BleLink);
-  assert(cancelTeardown.waitingForTerminal);
-  assert(!cancelTeardown.terminal.claimed);
-  assert(!claimTerminal(claimedState, cancelA.generation).claimed);
-  const TeardownCompletion cancelCompletion =
-      finishTerminal(claimedState, cancelOwner.generation);
-  assert(cancelCompletion.ready);
-  assert(cancelCompletion.teardown == LinkTeardown::BleLink);
-  assert(!finishTerminal(claimedState, cancelOwner.generation).ready);
-  finishTeardown(claimedState);
+  ownerModelChecks();
   std::array<uint8_t, kMaxWireFrameSize> wire{};
   const uint8_t text[] = {'h', 'i'};
   const size_t textSize =

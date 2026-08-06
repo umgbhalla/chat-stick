@@ -6,38 +6,6 @@ namespace MacLinkProtocol {
 namespace {
 constexpr uint8_t kMagicAndVersion[] = {'M', 'L', 'N', 'K', kVersion};
 
-TeardownCompletion settleTerminal(SessionState &state) {
-  if (!state.terminalPending || !state.terminalIoComplete ||
-      state.terminalIoInFlight || state.audioInFlight) {
-    return {};
-  }
-  state.terminalPending = false;
-  state.terminalIoComplete = false;
-  state.terminalIoInFlight = false;
-  state.transport = Transport::None;
-  state.sessionId = 0;
-  if (state.teardownWaitingForTerminal) {
-    state.teardownWaitingForTerminal = false;
-    return {true, state.deferredTeardown};
-  }
-  return {};
-}
-
-void invalidateForTeardown(SessionState &state, LinkTeardown teardown) {
-  if (teardown == LinkTeardown::BleLink) {
-    state.linkSecured = false;
-    state.eventSubscribed = false;
-    state.audioSubscribed = false;
-    state.tcpAuthenticated = false;
-    state.selected = Transport::None;
-  } else {
-    state.tcpAuthenticated = false;
-    if (state.selected == Transport::WiFi) {
-      state.selected = Transport::None;
-    }
-  }
-}
-
 void encodeLogicalHeader(FrameType type, uint16_t flags, uint32_t sessionId,
                          uint8_t *output) {
   output[0] = kVersion;
@@ -69,20 +37,6 @@ uint32_t readU32(const uint8_t *input) {
          (static_cast<uint32_t>(input[2]) << 8) | input[3];
 }
 
-AudioBackpressureAction audioBackpressureAction(size_t pendingAudioFrames) {
-  if (pendingAudioFrames == 0) {
-    return AudioBackpressureAction::SendNow;
-  }
-  return pendingAudioFrames < kMaxPendingAudioFrames
-             ? AudioBackpressureAction::Queue
-             : AudioBackpressureAction::Overflow;
-}
-
-StopQueueAction stopQueueAction(size_t pendingAudioFrames) {
-  return pendingAudioFrames == 0 ? StopQueueAction::SendNow
-                                 : StopQueueAction::WaitForAudio;
-}
-
 size_t bleNotificationValueSize(size_t attMtu) {
   if (attMtu <= 3) {
     return 0;
@@ -92,211 +46,482 @@ size_t bleNotificationValueSize(size_t attMtu) {
                                              : kMaxGattAttributeSize;
 }
 
-bool activeSessionMustFail(bool sessionActive, Transport activeTransport,
-                           LinkTeardown teardown) {
-  if (!sessionActive) {
+namespace {
+uint32_t nextEpoch(CallbackInbox &inbox) {
+  if (++inbox.epoch == 0) {
+    inbox.epoch = 1;
+  }
+  return inbox.epoch;
+}
+} // namespace
+
+void publishBleConnected(CallbackInbox &inbox) {
+  const uint32_t epoch = nextEpoch(inbox);
+  inbox.connected = true;
+  inbox.secured = false;
+  inbox.eventSubscribed = false;
+  inbox.audioSubscribed = false;
+  inbox.connectionEpoch = epoch;
+  inbox.securityEpoch = epoch;
+  inbox.eventEpoch = epoch;
+  inbox.audioEpoch = epoch;
+}
+
+void publishBleDisconnected(CallbackInbox &inbox) {
+  const uint32_t epoch = nextEpoch(inbox);
+  inbox.connected = false;
+  inbox.secured = false;
+  inbox.eventSubscribed = false;
+  inbox.audioSubscribed = false;
+  inbox.connectionEpoch = epoch;
+  inbox.disconnectEpoch = epoch;
+  inbox.securityEpoch = epoch;
+  inbox.securityLossEpoch = epoch;
+  inbox.eventEpoch = epoch;
+  inbox.eventLossEpoch = epoch;
+  inbox.audioEpoch = epoch;
+  inbox.audioLossEpoch = epoch;
+}
+
+void publishBleSecurity(CallbackInbox &inbox, bool secured) {
+  const uint32_t epoch = nextEpoch(inbox);
+  inbox.secured = secured;
+  inbox.securityEpoch = epoch;
+  if (!secured) {
+    inbox.securityLossEpoch = epoch;
+  }
+}
+
+void publishSubscription(CallbackInbox &inbox, Subscription subscription,
+                         bool subscribed) {
+  const uint32_t epoch = nextEpoch(inbox);
+  if (subscription == Subscription::Events) {
+    inbox.eventSubscribed = subscribed;
+    inbox.eventEpoch = epoch;
+    if (!subscribed) {
+      inbox.eventLossEpoch = epoch;
+    }
+  } else {
+    inbox.audioSubscribed = subscribed;
+    inbox.audioEpoch = epoch;
+    if (!subscribed) {
+      inbox.audioLossEpoch = epoch;
+    }
+  }
+}
+
+void publishSelection(CallbackInbox &inbox, Transport transport) {
+  inbox.requested = transport;
+  inbox.selectionEpoch = nextEpoch(inbox);
+}
+
+void publishNotifyResult(CallbackInbox &inbox, bool accepted) {
+  inbox.notifyAccepted = accepted;
+  inbox.notifyEpoch = nextEpoch(inbox);
+}
+
+bool admitStart(CaptureInbox &inbox, const OwnerView &owner,
+                uint32_t sessionId) {
+  if (!owner.ready || owner.sessionActive || inbox.captureOpen ||
+      inbox.startPending || inbox.terminal != TerminalIntent::None) {
     return false;
   }
-  return teardown == LinkTeardown::BleLink || activeTransport == Transport::WiFi;
+  inbox.startSessionId = sessionId;
+  inbox.startPending = true;
+  inbox.captureOpen = true;
+  return true;
 }
 
-void setBleSecurity(SessionState &state, bool secured) {
-  if (secured && state.tearingDown) {
+bool admitAudio(CaptureInbox &inbox, const uint8_t *pcm, size_t pcmSize) {
+  if (!pcm || !pcmSize || pcmSize > kAudioChunkBytes || !inbox.captureOpen ||
+      inbox.terminal != TerminalIntent::None) {
+    return false;
+  }
+  if (inbox.audioCount == kMaxPendingAudioFrames) {
+    inbox.terminal = TerminalIntent::Cancel;
+    inbox.cancelReason = 2;
+    inbox.captureOpen = false;
+    return false;
+  }
+  AudioSlot &slot =
+      inbox.audio[(inbox.audioHead + inbox.audioCount) % kMaxPendingAudioFrames];
+  std::memcpy(slot.bytes + 4 + kLogicalHeaderSize + 4, pcm, pcmSize);
+  slot.pcmSize = pcmSize;
+  slot.encoded = false;
+  inbox.audioCount++;
+  return true;
+}
+
+bool admitStop(CaptureInbox &inbox) {
+  if (!inbox.captureOpen || inbox.terminal != TerminalIntent::None) {
+    return false;
+  }
+  inbox.terminal = TerminalIntent::Stop;
+  inbox.captureOpen = false;
+  return true;
+}
+
+void admitCancel(CaptureInbox &inbox, uint16_t reason) {
+  if (!inbox.captureOpen || inbox.terminal != TerminalIntent::None) {
     return;
   }
-  state.linkSecured = secured;
-  if (!secured && !state.active && !state.terminalPending) {
-    state.selected = Transport::None;
+  for (size_t i = 0; i < kMaxPendingAudioFrames; ++i) {
+    inbox.audio[i].pcmSize = 0;
+    inbox.audio[i].encoded = false;
   }
+  inbox.audioHead = 0;
+  inbox.audioCount = 0;
+  inbox.terminal = TerminalIntent::Cancel;
+  inbox.cancelReason = reason;
+  inbox.captureOpen = false;
 }
 
-void setSubscription(SessionState &state, Subscription subscription,
-                     bool subscribed) {
-  if (subscribed && state.tearingDown) {
-    return;
+bool admitText(CaptureInbox &inbox, const OwnerView &owner,
+               const uint8_t *text, size_t textSize) {
+  if (!owner.ready || owner.sessionActive || inbox.captureOpen ||
+      inbox.startPending || inbox.textPending || !text ||
+      textSize > kMaxPayloadSize) {
+    return false;
   }
-  if (subscription == Subscription::Events) {
-    state.eventSubscribed = subscribed;
-  } else {
-    state.audioSubscribed = subscribed;
-  }
-  if (!subscribed && !state.active && !state.terminalPending &&
-      !transportAvailable(state, state.selected)) {
-    state.selected = Transport::None;
-  }
+  inbox.textSize = encodeFrame(FrameType::TextUtf8, 0, 0, text, textSize,
+                               inbox.text, sizeof(inbox.text));
+  inbox.textPending = inbox.textSize != 0;
+  return inbox.textPending;
 }
 
-void setTcpAuthenticated(SessionState &state, bool authenticated) {
-  if (authenticated && state.tearingDown) {
-    return;
-  }
-  state.tcpAuthenticated = authenticated;
-  if (!authenticated && !state.active && !state.terminalPending &&
-      state.selected == Transport::WiFi) {
-    state.selected = Transport::None;
-  }
-}
-
-bool transportAvailable(const SessionState &state, Transport transport) {
-  if (!state.linkSecured || !state.eventSubscribed) {
+bool OwnerState::transportAvailable(Transport transport) const {
+  if (!_connected || !_secured || !_eventSubscribed) {
     return false;
   }
   if (transport == Transport::Bluetooth) {
-    return state.audioSubscribed;
+    return _audioSubscribed;
   }
-  return transport == Transport::WiFi && state.tcpAuthenticated;
+  return transport == Transport::WiFi && _tcpAuthenticated;
 }
 
-bool ready(const SessionState &state) {
-  return !state.tearingDown && !state.terminalPending &&
-         transportAvailable(state, state.selected);
+OwnerView OwnerState::view() const {
+  return {transportAvailable(_selected),
+          _connected,
+          _secured,
+          _eventSubscribed,
+          _audioSubscribed,
+          _tcpAuthenticated,
+          _sessionActive,
+          _selected,
+          _activeTransport,
+          _sessionId};
 }
 
-bool selectTransport(SessionState &state, Transport transport) {
-  if (state.active || state.terminalPending || state.tearingDown) {
-    return false;
+void OwnerState::clearCapture(CaptureInbox &capture) {
+  for (size_t i = 0; i < kMaxPendingAudioFrames; ++i) {
+    capture.audio[i].pcmSize = 0;
+    capture.audio[i].encoded = false;
   }
-  if (!transportAvailable(state, transport)) {
-    transport = Transport::None;
+  capture.textSize = 0;
+  capture.audioHead = 0;
+  capture.audioCount = 0;
+  capture.startSessionId = 0;
+  capture.cancelReason = 1;
+  capture.terminal = TerminalIntent::None;
+  capture.startPending = false;
+  capture.textPending = false;
+  capture.captureOpen = false;
+}
+
+void OwnerState::teardown(CaptureInbox &capture, OwnerFailure failure,
+                          bool preferBle) {
+  if (_txSource != TxSource::None) {
+    _nextFrameId++;
   }
-  state.selected = transport;
-  return true;
+  _txSource = TxSource::None;
+  _txTarget = IoTarget::None;
+  _txBytes = nullptr;
+  _txSize = 0;
+  _txOffset = 0;
+  _bleLogicalOffset = 0;
+  _sessionActive = false;
+  _activeTransport = Transport::None;
+  _sessionId = 0;
+  _nextAudioSequence = 0;
+  _failure = failure;
+  _closeTcp = true;
+  clearCapture(capture);
+  _selected = preferBle && transportAvailable(Transport::Bluetooth)
+                  ? Transport::Bluetooth
+                  : Transport::None;
+  changed();
 }
 
-SessionToken sessionToken(const SessionState &state) {
-  if (!state.active) {
-    return {};
+void OwnerState::applyCallbacks(const CallbackInbox &callbacks,
+                                CaptureInbox &capture) {
+  const bool disconnected =
+      callbacks.disconnectEpoch != _seenDisconnectEpoch;
+  const bool securityLost =
+      callbacks.securityLossEpoch != _seenSecurityLossEpoch;
+  const bool eventsLost = callbacks.eventLossEpoch != _seenEventLossEpoch;
+  const bool audioLost = callbacks.audioLossEpoch != _seenAudioLossEpoch;
+  uint32_t lossEpoch = disconnected ? callbacks.disconnectEpoch : 0;
+  if (securityLost && callbacks.securityLossEpoch > lossEpoch) {
+    lossEpoch = callbacks.securityLossEpoch;
   }
-  return {true, state.transport, state.sessionId, state.generation,
-          state.nextAudioSequence};
-}
-
-SessionToken beginSession(SessionState &state, uint32_t sessionId) {
-  if (state.active || state.terminalPending || state.tearingDown ||
-      state.audioInFlight || !transportAvailable(state, state.selected)) {
-    return {};
+  if (eventsLost && callbacks.eventLossEpoch > lossEpoch) {
+    lossEpoch = callbacks.eventLossEpoch;
   }
-  SessionGeneration generation = state.nextGeneration++;
-  if (generation == 0) {
-    generation = state.nextGeneration++;
+
+  _seenDisconnectEpoch = callbacks.disconnectEpoch;
+  _seenSecurityLossEpoch = callbacks.securityLossEpoch;
+  _seenEventLossEpoch = callbacks.eventLossEpoch;
+  _seenAudioLossEpoch = callbacks.audioLossEpoch;
+  _connected = callbacks.connected;
+  _secured = callbacks.secured;
+  _eventSubscribed = callbacks.eventSubscribed;
+  _audioSubscribed = callbacks.audioSubscribed;
+
+  if (disconnected) {
+    _rotateToken = true;
   }
-  state.active = true;
-  state.transport = state.selected;
-  state.sessionId = sessionId;
-  state.generation = generation;
-  state.nextAudioSequence = 0;
-  return sessionToken(state);
-}
-
-AudioClaim claimAudio(SessionState &state) {
-  if (!state.active || state.tearingDown || state.audioInFlight == UINT16_MAX) {
-    return {};
+  if (disconnected || securityLost || eventsLost) {
+    _lastLossEpoch = lossEpoch;
+    teardown(capture,
+             disconnected ? OwnerFailure::BleDisconnected
+                          : (securityLost ? OwnerFailure::SecurityLost
+                                          : OwnerFailure::EventUnsubscribed),
+             false);
+    _tcpAuthenticated = false;
+  } else if (audioLost && _sessionActive &&
+             _activeTransport == Transport::Bluetooth) {
+    _lastLossEpoch = callbacks.audioLossEpoch;
+    teardown(capture, OwnerFailure::AudioUnsubscribed, false);
   }
-  const AudioClaim claim{true, state.transport, state.sessionId,
-                         state.generation, state.nextAudioSequence++};
-  state.audioInFlight++;
-  return claim;
-}
 
-bool claimAudioContinuation(SessionState &state,
-                            SessionGeneration generation) {
-  if (!canFinishAudio(state, generation) ||
-      state.audioInFlight == UINT16_MAX) {
-    return false;
-  }
-  state.audioInFlight++;
-  return true;
-}
-
-bool canContinueSession(const SessionState &state,
-                        SessionGeneration generation) {
-  return state.active && !state.tearingDown && state.generation == generation;
-}
-
-bool canFinishAudio(const SessionState &state,
-                    SessionGeneration generation) {
-  return !state.tearingDown && state.generation == generation &&
-         (state.active || state.terminalPending);
-}
-
-TeardownCompletion finishAudio(SessionState &state,
-                               SessionGeneration generation) {
-  if (state.generation != generation || !state.audioInFlight) {
-    return {};
-  }
-  state.audioInFlight--;
-  return settleTerminal(state);
-}
-
-TerminalClaim claimTerminal(SessionState &state,
-                            SessionGeneration expectedGeneration) {
-  if (!state.active || state.generation != expectedGeneration) {
-    return {};
-  }
-  const TerminalClaim claim{true, state.transport, state.sessionId,
-                            state.generation, state.nextAudioSequence};
-  state.active = false;
-  state.terminalPending = true;
-  state.terminalIoComplete = false;
-  state.terminalIoInFlight = false;
-  return claim;
-}
-
-bool beginTerminalIo(SessionState &state, SessionGeneration generation) {
-  if (!state.terminalPending || state.terminalIoComplete ||
-      state.terminalIoInFlight || state.tearingDown ||
-      state.generation != generation) {
-    return false;
-  }
-  state.terminalIoInFlight = true;
-  return true;
-}
-
-void endTerminalIo(SessionState &state, SessionGeneration generation) {
-  if (state.terminalPending && state.generation == generation) {
-    state.terminalIoInFlight = false;
-  }
-}
-
-TeardownCompletion finishTerminal(SessionState &state,
-                                  SessionGeneration generation) {
-  if (!state.terminalPending || state.generation != generation) {
-    return {};
-  }
-  state.terminalIoInFlight = false;
-  state.terminalIoComplete = true;
-  return settleTerminal(state);
-}
-
-TeardownClaim beginTeardown(SessionState &state, LinkTeardown teardown) {
-  if (state.tearingDown) {
-    invalidateForTeardown(state, teardown);
-    if (state.teardownWaitingForTerminal &&
-        teardown == LinkTeardown::BleLink) {
-      state.deferredTeardown = LinkTeardown::BleLink;
+  if (callbacks.selectionEpoch != _seenSelectionEpoch) {
+    _seenSelectionEpoch = callbacks.selectionEpoch;
+    if (!_sessionActive && callbacks.selectionEpoch > _lastLossEpoch) {
+      _selected = transportAvailable(callbacks.requested)
+                      ? callbacks.requested
+                      : Transport::None;
+      changed();
     }
-    return {};
   }
-  state.tearingDown = true;
-  invalidateForTeardown(state, teardown);
-
-  TeardownClaim claim;
-  claim.started = true;
-  if (state.active && activeSessionMustFail(true, state.transport, teardown)) {
-    claim.terminal = claimTerminal(state, state.generation);
-  } else if (state.terminalPending) {
-    state.teardownWaitingForTerminal = true;
-    state.deferredTeardown = teardown;
-    claim.waitingForTerminal = true;
+  if (!_sessionActive && !transportAvailable(_selected)) {
+    _selected = Transport::None;
   }
-  return claim;
 }
 
-void finishTeardown(SessionState &state) {
-  if (state.terminalPending || state.teardownWaitingForTerminal) {
+void OwnerState::setTcpAuthenticated(bool authenticated,
+                                     CaptureInbox &capture) {
+  if (_tcpAuthenticated == authenticated) {
     return;
   }
-  state.tearingDown = false;
+  if (!authenticated) {
+    tcpLost(capture);
+    return;
+  }
+  _tcpAuthenticated = true;
+  changed();
+}
+
+void OwnerState::tcpLost(CaptureInbox &capture) {
+  const bool activeWiFi =
+      _sessionActive && _activeTransport == Transport::WiFi;
+  _tcpAuthenticated = false;
+  if (activeWiFi) {
+    teardown(capture, OwnerFailure::WiFiLost, true);
+  } else {
+    _closeTcp = true;
+    if (!_sessionActive && _selected == Transport::WiFi) {
+      _selected = transportAvailable(Transport::Bluetooth)
+                      ? Transport::Bluetooth
+                      : Transport::None;
+    }
+    changed();
+  }
+}
+
+void OwnerState::prepareFrame(CaptureInbox &, TxSource source,
+                              const uint8_t *wire, size_t wireSize,
+                              bool audio) {
+  _txSource = source;
+  _txTarget = _activeTransport == Transport::WiFi
+                  ? IoTarget::Tcp
+                  : (audio ? IoTarget::BleAudio : IoTarget::BleEvents);
+  _txBytes = wire;
+  _txSize = wireSize;
+  _txOffset = 0;
+  _bleLogicalOffset = 0;
+}
+
+OwnerAction OwnerState::nextAction(CaptureInbox &capture,
+                                   size_t bleValueSize) {
+  if (_txSource == TxSource::None) {
+    if (!_sessionActive && capture.startPending &&
+        transportAvailable(_selected)) {
+      _sessionActive = true;
+      _activeTransport = _selected;
+      _sessionId = capture.startSessionId;
+      _nextAudioSequence = 0;
+      capture.startPending = false;
+      const uint8_t start[] = {0x00, 0x00, 0x3e, 0x80, 0x01, 0x01};
+      const size_t size = encodeFrame(FrameType::Start, 0, _sessionId, start,
+                                      sizeof(start), _controlWire,
+                                      sizeof(_controlWire));
+      prepareFrame(capture, TxSource::Start, _controlWire, size, false);
+      changed();
+    } else if (_sessionActive && capture.audioCount) {
+      AudioSlot &slot = capture.audio[capture.audioHead];
+      if (!slot.encoded) {
+        const uint8_t *pcm = slot.bytes + 4 + kLogicalHeaderSize + 4;
+        const size_t size = encodeAudioFrame(
+            _sessionId, _nextAudioSequence++, pcm, slot.pcmSize, slot.bytes,
+            sizeof(slot.bytes));
+        if (!size) {
+          teardown(capture, OwnerFailure::IoFailed, true);
+          return {};
+        }
+        slot.encoded = true;
+      }
+      prepareFrame(capture, TxSource::Audio, slot.bytes,
+                   4 + kLogicalHeaderSize + 4 + slot.pcmSize, true);
+    } else if (_sessionActive && capture.terminal != TerminalIntent::None) {
+      const TerminalIntent terminal = capture.terminal;
+      size_t size = 0;
+      if (terminal == TerminalIntent::Stop) {
+        uint8_t payload[4];
+        writeU32(payload, _nextAudioSequence);
+        size = encodeFrame(FrameType::Stop, 0, _sessionId, payload,
+                           sizeof(payload), _controlWire,
+                           sizeof(_controlWire));
+      } else {
+        uint8_t payload[2];
+        writeU16(payload, capture.cancelReason);
+        if (capture.cancelReason == 2) {
+          _failure = OwnerFailure::Backpressure;
+        }
+        size = encodeFrame(FrameType::Cancel, 0, _sessionId, payload,
+                           sizeof(payload), _controlWire,
+                           sizeof(_controlWire));
+      }
+      prepareFrame(capture,
+                   terminal == TerminalIntent::Stop ? TxSource::Stop
+                                                    : TxSource::Cancel,
+                   _controlWire, size, false);
+    } else if (!_sessionActive && capture.textPending &&
+               transportAvailable(_selected)) {
+      _activeTransport = _selected;
+      prepareFrame(capture, TxSource::Text, capture.text, capture.textSize,
+                   false);
+    }
+  }
+
+  if (_txSource == TxSource::None) {
+    return {};
+  }
+  if (_txTarget == IoTarget::Tcp) {
+    return {_txTarget, _txBytes + _txOffset, _txSize - _txOffset};
+  }
+  if (bleValueSize <= kBleFragmentHeaderSize ||
+      bleValueSize > sizeof(_bleFragment)) {
+    return {};
+  }
+  _blePayloadCapacity = bleValueSize - kBleFragmentHeaderSize;
+  const size_t logicalSize = _txSize - 4;
+  const size_t payloadSize =
+      logicalSize - _bleLogicalOffset < _blePayloadCapacity
+          ? logicalSize - _bleLogicalOffset
+          : _blePayloadCapacity;
+  const size_t fragmentSize = encodeBleFragment(
+      _nextFrameId, static_cast<uint16_t>(_bleLogicalOffset),
+      static_cast<uint16_t>(logicalSize), _txBytes + 4 + _bleLogicalOffset,
+      payloadSize, _bleFragment, sizeof(_bleFragment));
+  return fragmentSize ? OwnerAction{_txTarget, _bleFragment, fragmentSize}
+                      : OwnerAction{};
+}
+
+void OwnerState::finishFrame(CaptureInbox &capture) {
+  const TxSource finished = _txSource;
+  if (finished == TxSource::Audio) {
+    capture.audio[capture.audioHead].pcmSize = 0;
+    capture.audio[capture.audioHead].encoded = false;
+    capture.audioHead = (capture.audioHead + 1) % kMaxPendingAudioFrames;
+    capture.audioCount--;
+  } else if (finished == TxSource::Stop || finished == TxSource::Cancel) {
+    capture.terminal = TerminalIntent::None;
+    _sessionActive = false;
+    _activeTransport = Transport::None;
+    _sessionId = 0;
+    _nextAudioSequence = 0;
+  } else if (finished == TxSource::Text) {
+    capture.textPending = false;
+    capture.textSize = 0;
+    _activeTransport = Transport::None;
+  }
+  _txSource = TxSource::None;
+  _txTarget = IoTarget::None;
+  _txBytes = nullptr;
+  _txSize = 0;
+  _txOffset = 0;
+  _bleLogicalOffset = 0;
+  _nextFrameId++;
+  changed();
+}
+
+void OwnerState::completeAction(CaptureInbox &capture, IoResult result,
+                                size_t bytesWritten) {
+  if (_txSource == TxSource::None || result == IoResult::WouldBlock) {
+    return;
+  }
+  if (result == IoResult::Failed) {
+    teardown(capture, OwnerFailure::IoFailed, true);
+    return;
+  }
+  if (_txTarget == IoTarget::Tcp) {
+    const size_t remaining = _txSize - _txOffset;
+    if (!bytesWritten || bytesWritten > remaining) {
+      teardown(capture, OwnerFailure::IoFailed, true);
+      return;
+    }
+    _txOffset += bytesWritten;
+    if (_txOffset == _txSize) {
+      finishFrame(capture);
+    }
+    return;
+  }
+  const size_t logicalSize = _txSize - 4;
+  const size_t remaining = logicalSize - _bleLogicalOffset;
+  _bleLogicalOffset += remaining < _blePayloadCapacity
+                           ? remaining
+                           : _blePayloadCapacity;
+  if (_bleLogicalOffset == logicalSize) {
+    finishFrame(capture);
+  }
+}
+
+bool OwnerState::hasPendingAction() const {
+  return _txSource != TxSource::None;
+}
+
+bool OwnerState::takeCloseTcp() {
+  const bool close = _closeTcp;
+  _closeTcp = false;
+  return close;
+}
+
+bool OwnerState::takeRotateToken() {
+  const bool rotate = _rotateToken;
+  _rotateToken = false;
+  return rotate;
+}
+
+OwnerFailure OwnerState::takeFailure() {
+  const OwnerFailure failure = _failure;
+  _failure = OwnerFailure::None;
+  return failure;
+}
+
+void OwnerState::changed() {
+  if (++_version == 0) {
+    _version = 1;
+  }
 }
 
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,

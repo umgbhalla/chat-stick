@@ -15,6 +15,7 @@ constexpr size_t kBleFragmentHeaderSize = 6;
 // Arduino-ESP32 3.3.11 NimBLE pins BLE_ATT_ATTR_MAX_LEN to 512 bytes.
 constexpr size_t kMaxGattAttributeSize = 512;
 constexpr size_t kMaxPendingAudioFrames = 2;
+constexpr size_t kAudioChunkBytes = 3200;
 constexpr size_t kTokenSize = 16;
 constexpr size_t kHandshakeRequestSize = 5 + kTokenSize;
 constexpr size_t kHandshakeResponseSize = 5;
@@ -38,120 +39,187 @@ enum class Transport : uint8_t {
   WiFi = 2,
 };
 
-enum class AudioBackpressureAction : uint8_t {
-  SendNow,
-  Queue,
-  Overflow,
-};
-
-enum class StopQueueAction : uint8_t {
-  SendNow,
-  WaitForAudio,
-};
-
-enum class LinkTeardown : uint8_t {
-  WiFi,
-  BleLink,
-};
-
 enum class Subscription : uint8_t {
   Events,
   Audio,
 };
 
-using SessionGeneration = uint64_t;
+enum class TerminalIntent : uint8_t {
+  None,
+  Stop,
+  Cancel,
+};
 
-struct SessionState {
-  bool active = false;
-  bool terminalPending = false;
-  bool terminalIoComplete = false;
-  bool terminalIoInFlight = false;
-  bool tearingDown = false;
-  bool teardownWaitingForTerminal = false;
-  bool linkSecured = false;
+enum class IoTarget : uint8_t {
+  None,
+  Tcp,
+  BleEvents,
+  BleAudio,
+};
+
+enum class IoResult : uint8_t {
+  Success,
+  WouldBlock,
+  Failed,
+};
+
+enum class OwnerFailure : uint8_t {
+  None,
+  Backpressure,
+  WiFiLost,
+  BleDisconnected,
+  SecurityLost,
+  EventUnsubscribed,
+  AudioUnsubscribed,
+  IoFailed,
+};
+
+struct CallbackInbox {
+  bool connected = false;
+  bool secured = false;
+  bool eventSubscribed = false;
+  bool audioSubscribed = false;
+  bool notifyAccepted = false;
+  Transport requested = Transport::None;
+  uint32_t epoch = 0;
+  uint32_t connectionEpoch = 0;
+  uint32_t disconnectEpoch = 0;
+  uint32_t securityEpoch = 0;
+  uint32_t securityLossEpoch = 0;
+  uint32_t eventEpoch = 0;
+  uint32_t eventLossEpoch = 0;
+  uint32_t audioEpoch = 0;
+  uint32_t audioLossEpoch = 0;
+  uint32_t selectionEpoch = 0;
+  uint32_t notifyEpoch = 0;
+};
+
+struct AudioSlot {
+  uint8_t bytes[kMaxWireFrameSize] = {};
+  size_t pcmSize = 0;
+  bool encoded = false;
+};
+
+struct CaptureInbox {
+  AudioSlot audio[kMaxPendingAudioFrames];
+  uint8_t text[kMaxWireFrameSize] = {};
+  size_t textSize = 0;
+  size_t audioHead = 0;
+  size_t audioCount = 0;
+  uint32_t startSessionId = 0;
+  uint16_t cancelReason = 1;
+  TerminalIntent terminal = TerminalIntent::None;
+  bool startPending = false;
+  bool textPending = false;
+  bool captureOpen = false;
+};
+
+struct OwnerView {
+  bool ready = false;
+  bool connected = false;
+  bool secured = false;
   bool eventSubscribed = false;
   bool audioSubscribed = false;
   bool tcpAuthenticated = false;
+  bool sessionActive = false;
   Transport selected = Transport::None;
-  Transport transport = Transport::None;
+  Transport activeTransport = Transport::None;
   uint32_t sessionId = 0;
-  SessionGeneration generation = 0;
-  SessionGeneration nextGeneration = 1;
-  uint32_t nextAudioSequence = 0;
-  uint16_t audioInFlight = 0;
-  LinkTeardown deferredTeardown = LinkTeardown::WiFi;
 };
 
-struct SessionToken {
-  bool admitted = false;
-  Transport transport = Transport::None;
-  uint32_t sessionId = 0;
-  SessionGeneration generation = 0;
-  uint32_t nextAudioSequence = 0;
+struct OwnerAction {
+  IoTarget target = IoTarget::None;
+  const uint8_t *bytes = nullptr;
+  size_t size = 0;
 };
 
-struct AudioClaim {
-  bool admitted = false;
-  Transport transport = Transport::None;
-  uint32_t sessionId = 0;
-  SessionGeneration generation = 0;
-  uint32_t sequence = 0;
-};
+void publishBleConnected(CallbackInbox &inbox);
+void publishBleDisconnected(CallbackInbox &inbox);
+void publishBleSecurity(CallbackInbox &inbox, bool secured);
+void publishSubscription(CallbackInbox &inbox, Subscription subscription,
+                         bool subscribed);
+void publishSelection(CallbackInbox &inbox, Transport transport);
+void publishNotifyResult(CallbackInbox &inbox, bool accepted);
 
-struct TerminalClaim {
-  bool claimed = false;
-  Transport transport = Transport::None;
-  uint32_t sessionId = 0;
-  SessionGeneration generation = 0;
-  uint32_t nextAudioSequence = 0;
-};
+bool admitStart(CaptureInbox &inbox, const OwnerView &owner,
+                uint32_t sessionId);
+bool admitAudio(CaptureInbox &inbox, const uint8_t *pcm, size_t pcmSize);
+bool admitStop(CaptureInbox &inbox);
+void admitCancel(CaptureInbox &inbox, uint16_t reason);
+bool admitText(CaptureInbox &inbox, const OwnerView &owner,
+               const uint8_t *text, size_t textSize);
 
-struct TeardownClaim {
-  bool started = false;
-  bool waitingForTerminal = false;
-  TerminalClaim terminal;
-};
+class OwnerState {
+public:
+  void applyCallbacks(const CallbackInbox &callbacks, CaptureInbox &capture);
+  void setTcpAuthenticated(bool authenticated, CaptureInbox &capture);
+  void tcpLost(CaptureInbox &capture);
+  OwnerView view() const;
+  OwnerAction nextAction(CaptureInbox &capture, size_t bleValueSize);
+  void completeAction(CaptureInbox &capture, IoResult result,
+                      size_t bytesWritten);
+  bool hasPendingAction() const;
+  bool takeCloseTcp();
+  bool takeRotateToken();
+  OwnerFailure takeFailure();
+  uint32_t version() const { return _version; }
 
-struct TeardownCompletion {
-  bool ready = false;
-  LinkTeardown teardown = LinkTeardown::WiFi;
+private:
+  enum class TxSource : uint8_t {
+    None,
+    Start,
+    Audio,
+    Stop,
+    Cancel,
+    Text,
+  };
+
+  bool _connected = false;
+  bool _secured = false;
+  bool _eventSubscribed = false;
+  bool _audioSubscribed = false;
+  bool _tcpAuthenticated = false;
+  bool _sessionActive = false;
+  bool _closeTcp = false;
+  bool _rotateToken = false;
+  Transport _selected = Transport::None;
+  Transport _activeTransport = Transport::None;
+  uint32_t _sessionId = 0;
+  uint32_t _nextAudioSequence = 0;
+  uint32_t _seenDisconnectEpoch = 0;
+  uint32_t _seenSecurityLossEpoch = 0;
+  uint32_t _seenEventLossEpoch = 0;
+  uint32_t _seenAudioLossEpoch = 0;
+  uint32_t _seenSelectionEpoch = 0;
+  uint32_t _lastLossEpoch = 0;
+  uint32_t _version = 0;
+  uint16_t _nextFrameId = 1;
+  OwnerFailure _failure = OwnerFailure::None;
+  TxSource _txSource = TxSource::None;
+  IoTarget _txTarget = IoTarget::None;
+  const uint8_t *_txBytes = nullptr;
+  size_t _txSize = 0;
+  size_t _txOffset = 0;
+  size_t _bleLogicalOffset = 0;
+  size_t _blePayloadCapacity = 0;
+  uint8_t _controlWire[4 + kLogicalHeaderSize + 6] = {};
+  uint8_t _bleFragment[kMaxGattAttributeSize] = {};
+
+  bool transportAvailable(Transport transport) const;
+  void teardown(CaptureInbox &capture, OwnerFailure failure,
+                bool preferBle);
+  void clearCapture(CaptureInbox &capture);
+  void prepareFrame(CaptureInbox &capture, TxSource source,
+                    const uint8_t *wire, size_t wireSize, bool audio);
+  void finishFrame(CaptureInbox &capture);
+  void changed();
 };
 
 void writeU16(uint8_t *output, uint16_t value);
 void writeU32(uint8_t *output, uint32_t value);
 uint16_t readU16(const uint8_t *input);
 uint32_t readU32(const uint8_t *input);
-AudioBackpressureAction audioBackpressureAction(size_t pendingAudioFrames);
-StopQueueAction stopQueueAction(size_t pendingAudioFrames);
 size_t bleNotificationValueSize(size_t attMtu);
-bool activeSessionMustFail(bool sessionActive, Transport activeTransport,
-                           LinkTeardown teardown);
-void setBleSecurity(SessionState &state, bool secured);
-void setSubscription(SessionState &state, Subscription subscription,
-                     bool subscribed);
-void setTcpAuthenticated(SessionState &state, bool authenticated);
-bool transportAvailable(const SessionState &state, Transport transport);
-bool ready(const SessionState &state);
-bool selectTransport(SessionState &state, Transport transport);
-SessionToken sessionToken(const SessionState &state);
-SessionToken beginSession(SessionState &state, uint32_t sessionId);
-AudioClaim claimAudio(SessionState &state);
-bool claimAudioContinuation(SessionState &state,
-                            SessionGeneration generation);
-bool canContinueSession(const SessionState &state,
-                        SessionGeneration generation);
-bool canFinishAudio(const SessionState &state,
-                    SessionGeneration generation);
-TeardownCompletion finishAudio(SessionState &state,
-                               SessionGeneration generation);
-TerminalClaim claimTerminal(SessionState &state,
-                            SessionGeneration expectedGeneration);
-bool beginTerminalIo(SessionState &state, SessionGeneration generation);
-void endTerminalIo(SessionState &state, SessionGeneration generation);
-TeardownCompletion finishTerminal(SessionState &state,
-                                  SessionGeneration generation);
-TeardownClaim beginTeardown(SessionState &state, LinkTeardown teardown);
-void finishTeardown(SessionState &state);
 
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,
