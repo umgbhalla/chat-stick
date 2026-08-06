@@ -151,6 +151,7 @@ SPMacLinkTransport SPMacLinkPreferredTransport(BOOL wifiAuthenticated, BOOL blue
 }
 
 - (void)connectPeripheral:(CBPeripheral *)peripheral {
+    if (!self.running || self.peripheral) return;
     [self.central stopScan];
     self.peripheral = peripheral;
     self.peripheral.delegate = self;
@@ -163,10 +164,12 @@ SPMacLinkTransport SPMacLinkPreferredTransport(BOOL wifiAuthenticated, BOOL blue
  didDiscoverPeripheral:(CBPeripheral *)peripheral
      advertisementData:(NSDictionary<NSString *, id> *)advertisementData
                   RSSI:(NSNumber *)RSSI {
+    if (!self.running || central != self.central || self.peripheral) return;
     [self connectPeripheral:peripheral];
 }
 
 - (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
+    if (!self.running || peripheral != self.peripheral) return;
     self.deviceName = peripheral.name ?: self.deviceName;
     [peripheral discoverServices:@[[CBUUID UUIDWithString:SPServiceUUID]]];
 }
@@ -174,6 +177,7 @@ SPMacLinkTransport SPMacLinkPreferredTransport(BOOL wifiAuthenticated, BOOL blue
 - (void)centralManager:(CBCentralManager *)central
 didFailToConnectPeripheral:(CBPeripheral *)peripheral
                   error:(NSError *)error {
+    if (!self.running || peripheral != self.peripheral) return;
     [self clearPeripheralState];
     [self setLinkState:SPMacLinkStateDisconnected];
     [self connectRememberedPeripheralOrScan];
@@ -184,6 +188,7 @@ didDisconnectPeripheral:(CBPeripheral *)peripheral
       timestamp:(CFAbsoluteTime)timestamp
          isReconnecting:(BOOL)isReconnecting
                   error:(NSError *)error API_AVAILABLE(macos(14.0)) {
+    if (!self.running || peripheral != self.peripheral) return;
     [self handlePeripheralDisconnect:peripheral];
 }
 
@@ -199,6 +204,7 @@ didDisconnectPeripheral:(CBPeripheral *)peripheral
 }
 
 - (void)peripheral:(CBPeripheral *)peripheral didDiscoverServices:(NSError *)error {
+    if (!self.running || peripheral != self.peripheral) return;
     CBService *service = nil;
     for (CBService *candidate in peripheral.services) {
         if ([candidate.UUID isEqual:[CBUUID UUIDWithString:SPServiceUUID]]) service = candidate;
@@ -216,6 +222,7 @@ didDisconnectPeripheral:(CBPeripheral *)peripheral
 - (void)peripheral:(CBPeripheral *)peripheral
 didDiscoverCharacteristicsForService:(CBService *)service
              error:(NSError *)error {
+    if (!self.running || peripheral != self.peripheral) return;
     if (error) {
         [self.central cancelPeripheralConnection:peripheral];
         return;
@@ -236,6 +243,8 @@ didDiscoverCharacteristicsForService:(CBService *)service
 - (void)peripheral:(CBPeripheral *)peripheral
 didUpdateNotificationStateForCharacteristic:(CBCharacteristic *)characteristic
              error:(NSError *)error {
+    if (!self.running || peripheral != self.peripheral ||
+        (characteristic != self.eventsCharacteristic && characteristic != self.audioCharacteristic)) return;
     if (error) {
         [self.central cancelPeripheralConnection:peripheral];
         return;
@@ -253,6 +262,8 @@ didUpdateNotificationStateForCharacteristic:(CBCharacteristic *)characteristic
 - (void)peripheral:(CBPeripheral *)peripheral
 didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic
              error:(NSError *)error {
+    if (!self.running || peripheral != self.peripheral ||
+        (characteristic != self.eventsCharacteristic && characteristic != self.audioCharacteristic)) return;
     if (error || !characteristic.value.length) return;
     if (characteristic == self.eventsCharacteristic && [self consumeBootstrap:characteristic.value]) return;
     if (self.transport != SPMacLinkTransportBluetooth) return;
@@ -260,7 +271,7 @@ didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic
     NSError *decodeError = nil;
     SPMacLinkFrame *frame = [self.fragmentAssembler appendNotification:characteristic.value error:&decodeError];
     if (decodeError) {
-        [self cancelOpenSession];
+        [self handleActiveTransportFailure];
     } else if (frame) {
         [self deliverFrame:frame];
     }
@@ -411,7 +422,7 @@ didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic
     if (self.tcpConnection != connection || self.tcpAttempt != attempt) return;
     BOOL interruptedSession = self.tcpAuthenticated && self.sessionCore.sessionOpen;
     [self cancelTCP];
-    if (interruptedSession) [self cancelOpenSession];
+    if (interruptedSession) [self handleActiveTransportFailure];
     [self selectTransportWithWiFi:NO];
 }
 
@@ -433,12 +444,23 @@ didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic
 }
 
 - (void)deliverFrame:(SPMacLinkFrame *)frame {
+    BOOL sessionBound = frame.type == SPMacLinkFrameTypeAudio ||
+                        frame.type == SPMacLinkFrameTypeStop ||
+                        frame.type == SPMacLinkFrameTypeCancel;
     if (frame.type == SPMacLinkFrameTypeStart) {
         [self.sessionCore beginSession];
+    } else if (sessionBound && !self.sessionCore.sessionOpen) {
+        return;
     } else if (frame.type == SPMacLinkFrameTypeStop || frame.type == SPMacLinkFrameTypeCancel) {
         [self.sessionCore endSession];
     }
     [self.delegate chatStickLinkManager:self didReceiveFrame:frame];
+}
+
+- (void)handleActiveTransportFailure {
+    self.fragmentAssembler = [SPMacLinkFragmentAssembler new];
+    if (!self.sessionCore.sessionOpen) return;
+    [self cancelOpenSession];
 }
 
 - (void)cancelOpenSession {
