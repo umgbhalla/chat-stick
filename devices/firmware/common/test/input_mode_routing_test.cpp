@@ -1,6 +1,7 @@
 #include "state/InputMode.h"
 
 #include <cassert>
+#include <initializer_list>
 
 int main() {
   assert(inputModeFromStoredByte(0) == InputMode::Chat);
@@ -56,6 +57,19 @@ int main() {
   }
   assert(activeMode == InputMode::BleKeyboard);
   assert(!liveDisconnected);
+  for (const PendingTurnAction action : {
+           PendingTurnAction::ModeChange,
+           PendingTurnAction::ServiceStop,
+           PendingTurnAction::NewConversation,
+           PendingTurnAction::ResumeConversation,
+           PendingTurnAction::WiFiSetup,
+           PendingTurnAction::FirmwareCheck,
+           PendingTurnAction::FirmwareInstall,
+           PendingTurnAction::Restart,
+           PendingTurnAction::PowerOff,
+       }) {
+    assert(!canPerformPendingTurnAction(action, turnPinned));
+  }
 
   InputTurnTerminal success = consumeInputTurn(
       callbackTurnMode, turnPinned, dictationOnly);
@@ -67,6 +81,14 @@ int main() {
   InputModeChangePlan afterSuccess = planInputModeChange(
       activeMode, InputMode::MacLink, turnPinned, true);
   assert(afterSuccess.accepted && afterSuccess.disconnectLive);
+  assert(canPerformPendingTurnAction(PendingTurnAction::NewConversation,
+                                    turnPinned));
+  assert(canPerformPendingTurnAction(PendingTurnAction::ResumeConversation,
+                                    turnPinned));
+  assert(canPerformPendingTurnAction(PendingTurnAction::WiFiSetup,
+                                    turnPinned));
+  assert(canPerformPendingTurnAction(PendingTurnAction::ServiceStop,
+                                    turnPinned));
 
   // A second terminal callback cannot reuse the consumed HID pin, and a new
   // Chat turn is not contaminated by the previous keyboard turn.
@@ -86,6 +108,10 @@ int main() {
   InputModeChangePlan afterError = planInputModeChange(
       activeMode, InputMode::MacLink, turnPinned, true);
   assert(afterError.accepted && afterError.disconnectLive);
+  assert(canPerformPendingTurnAction(PendingTurnAction::FirmwareInstall,
+                                    turnPinned));
+  assert(canPerformPendingTurnAction(PendingTurnAction::Restart,
+                                    turnPinned));
 
   pinInputTurn(InputMode::Chat, callbackTurnMode, turnPinned,
                dictationOnly);

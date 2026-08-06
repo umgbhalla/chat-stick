@@ -6,6 +6,18 @@ enum class InputMode : uint8_t { Chat, BleKeyboard, MacLink };
 
 enum class InputRoute : uint8_t { Reject, LiveSession, MacLink };
 
+enum class PendingTurnAction : uint8_t {
+  ModeChange,
+  ServiceStop,
+  NewConversation,
+  ResumeConversation,
+  WiFiSetup,
+  FirmwareCheck,
+  FirmwareInstall,
+  Restart,
+  PowerOff,
+};
+
 struct InputModeChangePlan {
   bool accepted = false;
   bool changed = false;
@@ -39,6 +51,12 @@ constexpr bool shouldDeliverTranscriptToKeyboard(InputMode turnMode) {
 constexpr bool canChangeInputMode(InputMode current, InputMode requested,
                                   bool turnPinned) {
   return current == requested || !turnPinned;
+}
+
+constexpr bool canPerformPendingTurnAction(PendingTurnAction action,
+                                           bool turnPinned) {
+  (void)action;
+  return !turnPinned;
 }
 
 constexpr InputModeChangePlan planInputModeChange(InputMode current,

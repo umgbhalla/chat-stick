@@ -410,6 +410,9 @@ private:
   /// Surface why a mode/service change is blocked by an in-flight turn.
   void showPendingInputTurnNotice();
 
+  /// Reject a disruptive user action before it mutates a pending live turn.
+  bool rejectIfTurnPending(PendingTurnAction action);
+
   /// Transition the app state and optionally replace status/error text.
   void setAppState(AppState state, const String &status = "",
                    const String &error = "");

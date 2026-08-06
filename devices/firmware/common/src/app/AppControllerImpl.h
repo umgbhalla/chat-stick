@@ -525,11 +525,18 @@ void AppController::setNetworkEnabled(bool enabled) {
     return;
   }
 
+  if (rejectIfTurnPending(PendingTurnAction::ServiceStop)) {
+    return;
+  }
   _live.disconnect();
   _wifi.disconnect();
 }
 
 bool AppController::activateInputMode(InputMode mode) {
+  if (_inputMode != mode &&
+      rejectIfTurnPending(PendingTurnAction::ModeChange)) {
+    return false;
+  }
   const InputModeChangePlan plan = planInputModeChange(
       _inputMode, mode, _turnInputModePinned, _wifi.isConnected());
   if (!plan.accepted) {
@@ -555,12 +562,20 @@ bool AppController::activateInputMode(InputMode mode) {
 }
 
 void AppController::showPendingInputTurnNotice() {
-  Log::client("Input", "mode change rejected: turn still pending");
+  Log::client("Input", "action rejected: turn still pending");
   _statusText = "Finish current transcription first";
   if (_appRegion == AppRegion::Menu) {
     closeMenu();
   }
   _screenDirty = true;
+}
+
+bool AppController::rejectIfTurnPending(PendingTurnAction action) {
+  if (canPerformPendingTurnAction(action, _turnInputModePinned)) {
+    return false;
+  }
+  showPendingInputTurnNotice();
+  return true;
 }
 
 void AppController::setAppState(AppState state, const String &status,
@@ -605,6 +620,9 @@ void AppController::setErrorState(ErrorCategory category, const String &status,
 void AppController::retryAfterError() {
   switch (_errorCategory) {
   case ErrorCategory::Startup:
+    if (rejectIfTurnPending(PendingTurnAction::Restart)) {
+      return;
+    }
     ESP.restart();
     return;
   case ErrorCategory::WiFiTimeout:
@@ -618,6 +636,9 @@ void AppController::retryAfterError() {
 }
 
 void AppController::performPowerOff(bool allowIdleDeepSleep) {
+  if (rejectIfTurnPending(PendingTurnAction::PowerOff)) {
+    return;
+  }
   if (enterDeepSleepForTimerOrIdle(allowIdleDeepSleep)) {
     return;
   }
@@ -915,6 +936,10 @@ void AppController::handleButtons() {
     } else if (now - _resetHoldStartMs >= kResetHoldMs &&
                _appState != AppState::Recording &&
                _appState != AppState::ConfirmReset) {
+      if (rejectIfTurnPending(PendingTurnAction::Restart)) {
+        _resetHoldStartMs = 0;
+        return;
+      }
       _resetReturnState = _appState;
       _resetReturnStatus = _statusText;
       _resetReturnError = _errorText;
@@ -1087,7 +1112,6 @@ void AppController::selectCurrentMenuItem() {
       closeMenu();
       return;
     case 1:
-      closeMenu();
       startFreshConversation();
       return;
     case 2:
@@ -1106,11 +1130,13 @@ void AppController::selectCurrentMenuItem() {
       return;
     }
     if (_menuSelection == 1) {
-      closeMenu();
       startCaptivePortalFlow();
       return;
     }
     if (_menuSelection == 2) {
+      if (rejectIfTurnPending(PendingTurnAction::FirmwareCheck)) {
+        return;
+      }
       openMenu(MenuState::Updates);
       return;
     }
@@ -1159,8 +1185,7 @@ void AppController::selectCurrentMenuItem() {
       return;
     }
     if (_menuSelection == 2) {
-      if (_turnInputModePinned) {
-        showPendingInputTurnNotice();
+      if (rejectIfTurnPending(PendingTurnAction::ServiceStop)) {
         return;
       }
       if (_bleKeyboard.enabled()) {
@@ -1195,8 +1220,7 @@ void AppController::selectCurrentMenuItem() {
       return;
     }
     if (_menuSelection == 2) {
-      if (_turnInputModePinned) {
-        showPendingInputTurnNotice();
+      if (rejectIfTurnPending(PendingTurnAction::ServiceStop)) {
         return;
       }
       if (_bleKeyboard.enabled()) {
@@ -1553,6 +1577,9 @@ void AppController::resumeConversation(int index) {
   if (index < 0 || index >= _historyCount) {
     return;
   }
+  if (rejectIfTurnPending(PendingTurnAction::ResumeConversation)) {
+    return;
+  }
 
   const ConversationSummary &entry = _history[index];
   _chatId = entry.chatId;
@@ -1571,6 +1598,10 @@ void AppController::resumeConversation(int index) {
 }
 
 void AppController::startFreshConversation() {
+  if (rejectIfTurnPending(PendingTurnAction::NewConversation)) {
+    return;
+  }
+  closeMenu();
   _chatId = "";
   _settings.clearChatId();
   _live.setChatId("");
@@ -1581,6 +1612,12 @@ void AppController::startFreshConversation() {
 }
 
 void AppController::startCaptivePortalFlow() {
+  if (rejectIfTurnPending(PendingTurnAction::WiFiSetup)) {
+    return;
+  }
+  if (_appRegion == AppRegion::Menu) {
+    closeMenu();
+  }
   _live.disconnect();
   _startupChecklistVisible = false;
   if (_wifi.startCaptivePortal()) {
@@ -1720,6 +1757,9 @@ void AppController::installFirmwareUpdate() {
 
 void AppController::installFirmwareUpdate(const FirmwareUpdateInfo &info) {
   if (!info.available || info.downloadUrl.isEmpty()) {
+    return;
+  }
+  if (rejectIfTurnPending(PendingTurnAction::FirmwareInstall)) {
     return;
   }
 
@@ -2513,6 +2553,9 @@ String AppController::deviceStatusJson() const {
 }
 
 void AppController::beginFactoryReset() {
+  if (rejectIfTurnPending(PendingTurnAction::Restart)) {
+    return;
+  }
   Log::client("Reset", "clearing device preferences");
   _live.disconnect();
   _wifi.reset();
