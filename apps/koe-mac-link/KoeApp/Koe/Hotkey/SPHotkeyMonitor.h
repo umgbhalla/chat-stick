@@ -1,0 +1,81 @@
+#import <Foundation/Foundation.h>
+
+/// Delegate protocol for hotkey events
+@protocol SPHotkeyMonitorDelegate <NSObject>
+/// Fired immediately on trigger-down, before tap/hold classification.
+- (void)hotkeyMonitorDidBeginTrigger;
+/// Fired when an unconfirmed trigger is discarded (for example, a short tap
+/// while configured for hold mode).
+- (void)hotkeyMonitorDidCancelTrigger;
+- (void)hotkeyMonitorDidDetectHoldStart;
+- (void)hotkeyMonitorDidDetectHoldEnd;
+- (void)hotkeyMonitorDidDetectTapStart;
+- (void)hotkeyMonitorDidDetectTapEnd;
+@end
+
+typedef NS_ENUM(uint8_t, SPHotkeyMatchKind) {
+    SPHotkeyMatchKindModifierOnly = 0,
+    SPHotkeyMatchKindKeyDown = 1,
+};
+
+typedef NS_ENUM(uint8_t, SPHotkeyTriggerMode) {
+    SPHotkeyTriggerModeHold = 0,
+    SPHotkeyTriggerModeToggle = 1,
+    SPHotkeyTriggerModeDoubleTap = 2,
+};
+
+@interface SPHotkeyMonitor : NSObject
+
+/// Threshold in milliseconds to distinguish tap from hold. Default 180ms.
+@property (nonatomic, assign) NSTimeInterval holdThresholdMs;
+
+@property (nonatomic, assign) SPHotkeyTriggerMode triggerMode;
+
+/// Primary key code to monitor (default: 63 = Fn/Globe)
+@property (nonatomic, assign) NSInteger targetKeyCode;
+
+/// Alternative key code to monitor (default: 179 = Globe on newer keyboards), 0 to disable
+@property (nonatomic, assign) NSInteger altKeyCode;
+
+/// Modifier flag to check for key state (default: 0x800000 = NSEventModifierFlagFunction)
+@property (nonatomic, assign) NSUInteger targetModifierFlag;
+
+/// How the trigger hotkey should be matched.
+@property (nonatomic, assign) uint8_t targetMatchKind;
+
+/// Maximum interval from the first press to the second press in double-tap
+/// mode. Defaults to the user's macOS double-click interval.
+@property (nonatomic, assign) NSTimeInterval doubleTapThresholdMs;
+
+- (instancetype)initWithDelegate:(id<SPHotkeyMonitorDelegate>)delegate;
+- (void)start;
+- (void)stop;
+
+/// Temporarily suppress hotkey detection (e.g. while a menu is open).
+@property (nonatomic, assign) BOOL suspended;
+
+/// Reset the state machine to idle. Call when an external event (e.g. audio error)
+/// terminates a recording session outside the normal hotkey flow.
+- (void)resetToIdle;
+
+/// Whether the current CGEventTap can consume handled key events globally.
+@property (nonatomic, assign, readonly) BOOL canConsumeGlobalKeyEvents;
+
+/// Optional block called when a number key (1-9) is pressed.
+/// Return YES to consume the key event so it does not continue to the target app.
+/// Atomic: read from the event-tap thread while set/cleared on the main thread.
+@property (copy) BOOL (^numberKeyHandler)(NSInteger number);
+
+/// Optional block called when any non-template key is pressed (any key except 1-9).
+/// The key event is NOT consumed — it always passes through to the target app.
+/// Used to dismiss the overlay when the user resumes typing after text insertion.
+/// Atomic: read from the event-tap thread while set/cleared on the main thread.
+@property (copy) void (^anyKeyDismissHandler)(void);
+
+/// Optional block called when Return/Enter is pressed.
+/// Return YES to consume the key event. It is only honoured when the active
+/// CGEventTap can suppress the event globally.
+/// Atomic: read from the event-tap thread while set/cleared on the main thread.
+@property (copy) BOOL (^enterKeyHandler)(void);
+
+@end
