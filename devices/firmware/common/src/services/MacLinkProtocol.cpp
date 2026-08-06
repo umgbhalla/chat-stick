@@ -60,6 +60,14 @@ size_t bleNotificationValueSize(size_t attMtu) {
                                              : kMaxGattAttributeSize;
 }
 
+bool activeSessionMustFail(bool sessionActive, Transport activeTransport,
+                           LinkTeardown teardown) {
+  if (!sessionActive) {
+    return false;
+  }
+  return teardown == LinkTeardown::BleLink || activeTransport == Transport::WiFi;
+}
+
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,
                    size_t outputCapacity) {

@@ -19,6 +19,16 @@ int main() {
   assert(bleNotificationValueSize(517) == 512);
   assert(bleNotificationValueSize(23) == 20);
   assert(bleNotificationValueSize(3) == 0);
+  assert(activeSessionMustFail(true, Transport::WiFi,
+                               LinkTeardown::WiFi));
+  assert(!activeSessionMustFail(false, Transport::WiFi,
+                                LinkTeardown::WiFi));
+  assert(!activeSessionMustFail(true, Transport::Bluetooth,
+                                LinkTeardown::WiFi));
+  assert(activeSessionMustFail(true, Transport::WiFi,
+                               LinkTeardown::BleLink));
+  assert(activeSessionMustFail(true, Transport::Bluetooth,
+                               LinkTeardown::BleLink));
   std::array<uint8_t, kMaxWireFrameSize> wire{};
   const uint8_t text[] = {'h', 'i'};
   const size_t textSize =

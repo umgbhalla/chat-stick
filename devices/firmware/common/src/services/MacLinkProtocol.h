@@ -49,6 +49,11 @@ enum class StopQueueAction : uint8_t {
   WaitForAudio,
 };
 
+enum class LinkTeardown : uint8_t {
+  WiFi,
+  BleLink,
+};
+
 void writeU16(uint8_t *output, uint16_t value);
 void writeU32(uint8_t *output, uint32_t value);
 uint16_t readU16(const uint8_t *input);
@@ -56,6 +61,8 @@ uint32_t readU32(const uint8_t *input);
 AudioBackpressureAction audioBackpressureAction(size_t pendingAudioFrames);
 StopQueueAction stopQueueAction(size_t pendingAudioFrames);
 size_t bleNotificationValueSize(size_t attMtu);
+bool activeSessionMustFail(bool sessionActive, Transport activeTransport,
+                           LinkTeardown teardown);
 
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,

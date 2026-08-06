@@ -68,6 +68,11 @@ void MacLinkTransport::poll(IPAddress localIp) {
     _localIp = localIp;
     _bootstrapDirty = true;
     if (_localIp == IPAddress()) {
+      if (MacLinkProtocol::activeSessionMustFail(
+              _sessionActive, _active,
+              MacLinkProtocol::LinkTeardown::WiFi)) {
+        failSession("Wi-Fi address lost");
+      }
       stopTcp();
       if (_selected == MacLinkProtocol::Transport::WiFi) {
         select(_audioSubscribed ? MacLinkProtocol::Transport::Bluetooth
@@ -254,6 +259,11 @@ void MacLinkTransport::onBleConnected() {
 }
 
 void MacLinkTransport::onBleSecurity(bool secured) {
+  if (!secured && MacLinkProtocol::activeSessionMustFail(
+                      _sessionActive, _active,
+                      MacLinkProtocol::LinkTeardown::BleLink)) {
+    failSession("Bluetooth security lost");
+  }
   _linkSecured = secured;
   _bootstrapDirty = secured;
   if (!secured) {
@@ -264,8 +274,9 @@ void MacLinkTransport::onBleSecurity(bool secured) {
 }
 
 void MacLinkTransport::onBleDisconnected() {
-  if (_sessionActive) {
-    _lastError = "Mac disconnected";
+  if (MacLinkProtocol::activeSessionMustFail(
+          _sessionActive, _active, MacLinkProtocol::LinkTeardown::BleLink)) {
+    failSession("Mac disconnected");
   }
   _linkConnected = false;
   _linkSecured = false;
@@ -321,7 +332,9 @@ void MacLinkTransport::pollTcp() {
   if (!_tcpClient.connected()) {
     if (_tcpAuthenticated) {
       _tcpAuthenticated = false;
-      if (_sessionActive && _active == MacLinkProtocol::Transport::WiFi) {
+      if (MacLinkProtocol::activeSessionMustFail(
+              _sessionActive, _active,
+              MacLinkProtocol::LinkTeardown::WiFi)) {
         failSession("Wi-Fi link lost");
       }
       if (_selected == MacLinkProtocol::Transport::WiFi) {
@@ -578,20 +591,21 @@ void MacLinkTransport::completeSession() {
 }
 
 void MacLinkTransport::failSession(const char *error) {
-  _lastError = error;
-  if (_sessionActive) {
-    if (_active == MacLinkProtocol::Transport::Bluetooth) {
-      uint8_t payload[2];
-      MacLinkProtocol::writeU16(payload, 2);
-      sendFrame(MacLinkProtocol::FrameType::Cancel, payload, sizeof(payload));
-    } else if (_active == MacLinkProtocol::Transport::WiFi) {
-      // A closed authenticated stream is the cancellation signal when its
-      // bounded send queue is already full or the socket has failed.
-      closeTcpClient();
-    }
-    _sessionActive = false;
-    _active = MacLinkProtocol::Transport::None;
+  if (!_sessionActive) {
+    return;
   }
+  _lastError = error;
+  if (_active == MacLinkProtocol::Transport::Bluetooth) {
+    uint8_t payload[2];
+    MacLinkProtocol::writeU16(payload, 2);
+    sendFrame(MacLinkProtocol::FrameType::Cancel, payload, sizeof(payload));
+  } else if (_active == MacLinkProtocol::Transport::WiFi) {
+    // A closed authenticated stream is the cancellation signal when its
+    // bounded send queue is already full or the socket has failed.
+    closeTcpClient();
+  }
+  _sessionActive = false;
+  _active = MacLinkProtocol::Transport::None;
   clearPending();
   markStateChanged();
   Log::client("MAC_LINK", "%s", error);
@@ -634,7 +648,9 @@ void MacLinkTransport::onSubscribe(BLECharacteristic *characteristic,
   } else if (characteristic == _audio) {
     _audioSubscribed = subscribed;
   }
-  if (!subscribed && _sessionActive) {
+  if (!subscribed && MacLinkProtocol::activeSessionMustFail(
+                         _sessionActive, _active,
+                         MacLinkProtocol::LinkTeardown::BleLink)) {
     failSession("Mac Link subscription lost");
   }
   if (!transportAvailable(_selected) && !_sessionActive) {
