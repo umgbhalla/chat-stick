@@ -107,6 +107,10 @@ struct CallbackInbox {
   uint32_t audioLossEpoch = 0;
   uint32_t selectionEpoch = 0;
   uint32_t notifyEpoch = 0;
+  uint32_t eventImmediateEpoch = 0;
+  EventNotifyKind eventImmediateKind = EventNotifyKind::None;
+  uint32_t eventImmediateAttempt = 0;
+  bool eventImmediateAccepted = false;
   EventNotifyKind armedEventNotify = EventNotifyKind::None;
   EventNotifyKind outstandingEventNotify = EventNotifyKind::None;
   uint32_t armedEventNotifyAttempt = 0;
@@ -185,6 +189,9 @@ bool armEventNotify(CallbackInbox &inbox, EventNotifyKind kind,
                     uint32_t attempt = 0);
 void cancelArmedEventNotify(CallbackInbox &inbox);
 void publishEventNotifyStatus(CallbackInbox &inbox, bool accepted);
+bool eventNotifyImmediateAccepted(const CallbackInbox &inbox,
+                                  EventNotifyKind kind, uint32_t attempt,
+                                  uint32_t previousEpoch);
 PollWork pollPriority(bool urgentOwner, bool activeOwner, bool bootstrap,
                       bool handshake);
 

@@ -243,7 +243,7 @@ bool MacLinkTransport::publishBootstrap() {
   if (!armed) {
     _bootstrap.markDirty();
   }
-  before = _callbacks.notifyEpoch;
+  before = _callbacks.eventImmediateEpoch;
   portEXIT_CRITICAL(&_inboxMux);
   if (!armed) {
     return false;
@@ -251,7 +251,9 @@ bool MacLinkTransport::publishBootstrap() {
   _events->notify();
   bool accepted = false;
   portENTER_CRITICAL(&_inboxMux);
-  accepted = _callbacks.notifyEpoch != before && _callbacks.notifyAccepted;
+  accepted = MacLinkProtocol::eventNotifyImmediateAccepted(
+      _callbacks, MacLinkProtocol::EventNotifyKind::Bootstrap, attempt,
+      before);
   if (!accepted) {
     MacLinkProtocol::cancelArmedEventNotify(_callbacks);
   }
@@ -437,7 +439,9 @@ bool MacLinkTransport::performOwnerAction() {
                                    _callbacks,
                                    MacLinkProtocol::EventNotifyKind::Owner);
     }
-    before = _callbacks.notifyEpoch;
+    before = action.target == MacLinkProtocol::IoTarget::BleEvents
+                 ? _callbacks.eventImmediateEpoch
+                 : _callbacks.notifyEpoch;
     portEXIT_CRITICAL(&_inboxMux);
     if (characteristic && callbackReady && !armed) {
       result = MacLinkProtocol::IoResult::WouldBlock;
@@ -449,8 +453,13 @@ bool MacLinkTransport::performOwnerAction() {
               0) {
         characteristic->notify();
         portENTER_CRITICAL(&_inboxMux);
-        const bool accepted = _callbacks.notifyEpoch != before &&
-                              _callbacks.notifyAccepted;
+        const bool accepted =
+            action.target == MacLinkProtocol::IoTarget::BleEvents
+                ? MacLinkProtocol::eventNotifyImmediateAccepted(
+                      _callbacks, MacLinkProtocol::EventNotifyKind::Owner, 0,
+                      before)
+                : _callbacks.notifyEpoch != before &&
+                      _callbacks.notifyAccepted;
         portEXIT_CRITICAL(&_inboxMux);
         if (accepted) {
           result = MacLinkProtocol::IoResult::Success;

@@ -156,7 +156,10 @@ void cancelArmedEventNotify(CallbackInbox &inbox) {
 
 void publishEventNotifyStatus(CallbackInbox &inbox, bool accepted) {
   if (inbox.armedEventNotify != EventNotifyKind::None) {
-    publishNotifyResult(inbox, accepted);
+    inbox.eventImmediateKind = inbox.armedEventNotify;
+    inbox.eventImmediateAttempt = inbox.armedEventNotifyAttempt;
+    inbox.eventImmediateAccepted = accepted;
+    inbox.eventImmediateEpoch = nextEpoch(inbox);
     if (accepted) {
       inbox.outstandingEventNotify = inbox.armedEventNotify;
       inbox.outstandingEventNotifyAttempt = inbox.armedEventNotifyAttempt;
@@ -175,6 +178,15 @@ void publishEventNotifyStatus(CallbackInbox &inbox, bool accepted) {
   }
   inbox.outstandingEventNotify = EventNotifyKind::None;
   inbox.outstandingEventNotifyAttempt = 0;
+}
+
+bool eventNotifyImmediateAccepted(const CallbackInbox &inbox,
+                                  EventNotifyKind kind, uint32_t attempt,
+                                  uint32_t previousEpoch) {
+  return inbox.eventImmediateEpoch != previousEpoch &&
+         inbox.eventImmediateKind == kind &&
+         inbox.eventImmediateAttempt == attempt &&
+         inbox.eventImmediateAccepted;
 }
 
 PollWork pollPriority(bool urgentOwner, bool activeOwner, bool bootstrap,

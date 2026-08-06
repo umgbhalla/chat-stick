@@ -250,7 +250,8 @@ void bootstrapStateChecks() {
   assert(armEventNotify(callbacks, EventNotifyKind::Bootstrap,
                         failedAttempt));
   publishEventNotifyStatus(callbacks, true);
-  bootstrap.completeImmediate(failedAttempt, callbacks.notifyAccepted);
+  bootstrap.completeImmediate(failedAttempt,
+                              callbacks.eventImmediateAccepted);
   assert(!bootstrap.pending(true, true));
   publishEventNotifyStatus(callbacks, false);
   bootstrap.applyCallbacks(callbacks);
@@ -260,7 +261,8 @@ void bootstrapStateChecks() {
   assert(armEventNotify(callbacks, EventNotifyKind::Bootstrap,
                         successfulAttempt));
   publishEventNotifyStatus(callbacks, true);
-  bootstrap.completeImmediate(successfulAttempt, callbacks.notifyAccepted);
+  bootstrap.completeImmediate(successfulAttempt,
+                              callbacks.eventImmediateAccepted);
   publishEventNotifyStatus(callbacks, true);
   bootstrap.applyCallbacks(callbacks);
   assert(!bootstrap.pending(true, true));
@@ -284,6 +286,45 @@ void bootstrapStateChecks() {
   bootstrap.applyCallbacks(callbacks);
   assert(bootstrap.pending(true, true));
 }
+
+void eventNotifyStatusIsolationChecks() {
+  CallbackInbox callbacks{};
+  BootstrapState bootstrap{};
+  publishSubscription(callbacks, Subscription::Events, true);
+  bootstrap.applyCallbacks(callbacks);
+
+  // An older AUDIO notification is still outstanding when bootstrap starts.
+  publishNotifyResult(callbacks, true);
+  const uint32_t failedAttempt = bootstrap.beginNotify();
+  const uint32_t beforeFailure = callbacks.eventImmediateEpoch;
+  assert(armEventNotify(callbacks, EventNotifyKind::Bootstrap,
+                        failedAttempt));
+  publishEventNotifyStatus(callbacks, false);
+  publishNotifyResult(callbacks, true);
+  const bool failedAccepted = eventNotifyImmediateAccepted(
+      callbacks, EventNotifyKind::Bootstrap, failedAttempt, beforeFailure);
+  bootstrap.completeImmediate(failedAttempt, failedAccepted);
+  assert(bootstrap.pending(true, true));
+  assert(callbacks.outstandingEventNotify == EventNotifyKind::None);
+
+  const uint32_t successfulAttempt = bootstrap.beginNotify();
+  const uint32_t beforeSuccess = callbacks.eventImmediateEpoch;
+  assert(armEventNotify(callbacks, EventNotifyKind::Bootstrap,
+                        successfulAttempt));
+  publishEventNotifyStatus(callbacks, true);
+  publishNotifyResult(callbacks, false);
+  const bool successfulAccepted = eventNotifyImmediateAccepted(
+      callbacks, EventNotifyKind::Bootstrap, successfulAttempt,
+      beforeSuccess);
+  bootstrap.completeImmediate(successfulAttempt, successfulAccepted);
+  assert(!bootstrap.pending(true, true));
+  assert(callbacks.outstandingEventNotify == EventNotifyKind::Bootstrap);
+  assert(callbacks.outstandingEventNotifyAttempt == successfulAttempt);
+
+  publishEventNotifyStatus(callbacks, false);
+  bootstrap.applyCallbacks(callbacks);
+  assert(bootstrap.pending(true, true));
+}
 } // namespace
 
 int main() {
@@ -294,6 +335,7 @@ int main() {
   assert(bleNotificationValueSize(3) == 0);
   ownerModelChecks();
   bootstrapStateChecks();
+  eventNotifyStatusIsolationChecks();
   std::array<uint8_t, kMaxWireFrameSize> wire{};
   const uint8_t text[] = {'h', 'i'};
   const size_t textSize =
