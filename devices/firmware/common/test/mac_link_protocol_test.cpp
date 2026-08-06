@@ -1,0 +1,90 @@
+#include "services/MacLinkProtocol.h"
+
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+
+using namespace MacLinkProtocol;
+
+int main() {
+  assert(static_cast<uint8_t>(Transport::Bluetooth) == 1);
+  assert(static_cast<uint8_t>(Transport::WiFi) == 2);
+  std::array<uint8_t, kMaxWireFrameSize> wire{};
+  const uint8_t text[] = {'h', 'i'};
+  const size_t textSize =
+      encodeFrame(FrameType::TextUtf8, 0x1234, 0x01020304, text,
+                  sizeof(text), wire.data(), wire.size());
+  assert(textSize == 14);
+  assert((wire[0] == 0 && wire[1] == 0 && wire[2] == 0 && wire[3] == 10));
+  assert((wire[4] == 1 && wire[5] == uint8_t(FrameType::TextUtf8)));
+  assert((wire[6] == 0x12 && wire[7] == 0x34));
+  assert((wire[8] == 1 && wire[9] == 2 && wire[10] == 3 && wire[11] == 4));
+  assert((wire[12] == 'h' && wire[13] == 'i'));
+
+  std::array<uint8_t, kMaxPayloadSize> maximum{};
+  assert(encodeFrame(FrameType::TextUtf8, 0, 1, maximum.data(),
+                     maximum.size(), wire.data(), wire.size()) ==
+         kMaxWireFrameSize);
+  assert(encodeFrame(FrameType::TextUtf8, 0, 1, maximum.data(),
+                     maximum.size() + 1, wire.data(), wire.size()) == 0);
+
+  AudioSequence audio;
+  std::array<uint8_t, 32> firstAudio{};
+  std::array<uint8_t, 32> secondAudio{};
+  const uint8_t pcm[] = {0x34, 0x12, 0x78, 0x56};
+  const size_t firstSize = audio.encode(7, pcm, sizeof(pcm), firstAudio.data(),
+                                        firstAudio.size());
+  const size_t secondSize = audio.encode(7, pcm, sizeof(pcm),
+                                         secondAudio.data(), secondAudio.size());
+  assert(firstSize == 20 && secondSize == 20);
+  assert(readU32(firstAudio.data() + 12) == 0);
+  assert(readU32(secondAudio.data() + 12) == 1);
+  audio.reset();
+  assert(audio.next() == 0);
+
+  std::array<uint8_t, 15> fragment{};
+  const size_t fragmentSize =
+      encodeBleFragment(0xbeef, 5, 20, wire.data() + 5, 9, fragment.data(),
+                        fragment.size());
+  assert(fragmentSize == 15);
+  assert((fragment[0] == 0xbe && fragment[1] == 0xef));
+  assert((fragment[2] == 0 && fragment[3] == 5));
+  assert((fragment[4] == 0 && fragment[5] == 20));
+  assert(std::memcmp(fragment.data() + kBleFragmentHeaderSize, wire.data() + 5,
+                     9) == 0);
+  assert(encodeBleFragment(1, 19, 20, wire.data(), 2, fragment.data(),
+                           fragment.size()) == 0);
+
+  const std::array<uint8_t, kTokenSize> token = {
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+  std::array<uint8_t, kHandshakeRequestSize> request{};
+  std::array<uint8_t, kHandshakeResponseSize> response{};
+  encodeHandshakeRequest(token.data(), request.data());
+  encodeHandshakeResponse(response.data());
+  assert(std::memcmp(request.data(), "MLNK\x01", 5) == 0);
+  assert(std::memcmp(request.data() + 5, token.data(), token.size()) == 0);
+  assert(validHandshakeRequest(request.data(), request.size(), token.data()));
+  assert(!validHandshakeRequest(request.data(), request.size() - 1,
+                                token.data()));
+  request.back() ^= 0xff;
+  assert(!validHandshakeRequest(request.data(), request.size(), token.data()));
+  request.front() = 'X';
+  assert(!validHandshakeRequest(request.data(), request.size(), token.data()));
+  assert((response[0] == 'M' && response[1] == 'L' && response[2] == 'N' &&
+          response[3] == 'K' && response[4] == 1));
+
+  std::array<uint8_t, kMaxBootstrapSize> bootstrap{};
+  const uint8_t ip[] = {192, 168, 1, 23};
+  const char device[] = "Chat Stick";
+  const size_t bootstrapSize =
+      encodeBootstrap(device, ip, kTcpPort, token.data(), bootstrap.data(),
+                      bootstrap.size());
+  assert(bootstrapSize == 5 + 1 + std::strlen(device) + 4 + 2 + kTokenSize);
+  assert(std::memcmp(bootstrap.data(), "MLNK\x01", 5) == 0);
+  assert(bootstrap[5] == std::strlen(device));
+  const size_t portOffset = 6 + std::strlen(device) + 4;
+  assert((bootstrap[portOffset] == 0xbc && bootstrap[portOffset + 1] == 0x3d));
+  assert(encodeBootstrap(device, ip, kTcpPort, token.data(), bootstrap.data(),
+                         bootstrapSize - 1) == 0);
+}

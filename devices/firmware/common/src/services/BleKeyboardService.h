@@ -5,6 +5,8 @@
 #include <BLESecurity.h>
 #include <BLEServer.h>
 
+#include "MacLinkTransport.h"
+
 class BLEHIDDevice;
 
 /**
@@ -39,6 +41,8 @@ public:
   bool failed() const { return _failed; }
   bool pairingFailed() const { return _pairingFailed; }
   uint32_t stateVersion() const { return _stateVersion; }
+  MacLinkTransport &macLink() { return _macLink; }
+  const MacLinkTransport &macLink() const { return _macLink; }
 
 private:
   struct KeyboardReport {
@@ -55,6 +59,7 @@ private:
   BLEServer *_server = nullptr;
   BLEHIDDevice *_hid = nullptr;
   BLECharacteristic *_inputReport = nullptr;
+  MacLinkTransport _macLink;
   String _pendingText;
   size_t _pendingOffset = 0;
   KeyboardReport _reportQueue[kReportQueueSize] = {};

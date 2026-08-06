@@ -4,6 +4,7 @@
 #include <BLEAdvertising.h>
 #include <BLEDevice.h>
 #include <BLEHIDDevice.h>
+#include <WiFi.h>
 #include <esp_system.h>
 #if defined(CONFIG_NIMBLE_ENABLED)
 #include <services/gatt/ble_svc_gatt.h>
@@ -126,6 +127,8 @@ void BleKeyboardService::disable() {
   BLEDevice::stopAdvertising();
   if (_linkConnected && _server) {
     _server->disconnect(_server->getConnId());
+  } else {
+    _macLink.onBleDisconnected();
   }
   _linkConnected = false;
   _encrypted = false;
@@ -149,6 +152,7 @@ bool BleKeyboardService::init() {
   security.setCapability(ESP_IO_CAP_NONE);
   security.setAuthenticationMode(true, false, true);
   BLEDevice::setSecurityCallbacks(this);
+  BLEDevice::setMTU(517);
 
   _server = BLEDevice::createServer();
   _server->setCallbacks(this);
@@ -167,6 +171,10 @@ bool BleKeyboardService::init() {
   _hid->startServices();
 
   BLEAdvertising *advertising = BLEDevice::getAdvertising();
+  if (!_macLink.begin(_server, advertising)) {
+    Log::client("BLE", "Mac Link service init failed");
+    return false;
+  }
   advertising->setAppearance(HID_KEYBOARD);
   advertising->addServiceUUID(_hid->hidService()->getUUID());
   advertising->setScanResponse(true);
@@ -218,6 +226,7 @@ void BleKeyboardService::queueText(const String &text) {
 }
 
 void BleKeyboardService::poll() {
+  _macLink.poll(WiFi.localIP());
   if (_discardPending) {
     _discardPending = false;
     clearPendingText();
@@ -291,6 +300,7 @@ void BleKeyboardService::onConnect(BLEServer *) {
   _bonded = false;
   _notifySubscribed = false;
   _pairingFailed = false;
+  _macLink.onBleConnected();
   markStateChanged();
   Log::client("BLE", "keyboard link connected");
 }
@@ -303,6 +313,7 @@ void BleKeyboardService::onDisconnect(BLEServer *) {
   _notifySubscribed = false;
   _pairingFailed = false;
   _discardPending = true;
+  _macLink.onBleDisconnected();
   markStateChanged();
   Log::client("BLE", "keyboard link disconnected");
   if (_enabled) {
@@ -333,6 +344,7 @@ void BleKeyboardService::onAuthenticationComplete(esp_ble_auth_cmpl_t auth) {
   _authenticated = auth.success;
   _bonded = auth.success;
   _pairingFailed = !auth.success;
+  _macLink.onBleSecurity(auth.success);
   markStateChanged();
   Log::client("BLE", "keyboard pairing %s",
               auth.success ? "complete" : "failed");
@@ -352,6 +364,7 @@ void BleKeyboardService::onAuthenticationComplete(ble_gap_conn_desc *desc) {
   _authenticated = desc && desc->sec_state.authenticated;
   _bonded = desc && desc->sec_state.bonded;
   _pairingFailed = !_encrypted || !_bonded;
+  _macLink.onBleSecurity(_encrypted && _bonded);
   markStateChanged();
   Log::client(
       "BLE",

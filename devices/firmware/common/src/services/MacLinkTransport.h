@@ -1,0 +1,121 @@
+#pragma once
+
+#include "MacLinkProtocol.h"
+
+#include <Arduino.h>
+#include <BLECharacteristic.h>
+#include <WiFiClient.h>
+#include <WiFiServer.h>
+
+class BLEAdvertising;
+class BLEServer;
+class BLEService;
+
+class MacLinkTransport : private BLECharacteristicCallbacks {
+public:
+  static constexpr const char *kServiceUuid =
+      "7f4a1000-6b8f-4f0a-a2a1-434841545354";
+  static constexpr const char *kControlUuid =
+      "7f4a1001-6b8f-4f0a-a2a1-434841545354";
+  static constexpr const char *kEventsUuid =
+      "7f4a1002-6b8f-4f0a-a2a1-434841545354";
+  static constexpr const char *kAudioUuid =
+      "7f4a1003-6b8f-4f0a-a2a1-434841545354";
+
+  bool begin(BLEServer *server, BLEAdvertising *advertising);
+  void poll(IPAddress localIp);
+
+  bool ready() const;
+  bool linkConnected() const { return _linkConnected && _linkSecured; }
+  bool sessionActive() const { return _sessionActive; }
+  const char *transportName() const;
+  const char *lastError() const { return _lastError; }
+  uint32_t stateVersion() const { return _stateVersion; }
+
+  bool sendStart(uint32_t sessionId);
+  bool sendAudio(const uint8_t *pcm, size_t pcmSize);
+  bool sendStop();
+  void sendCancel(uint16_t reason = 1);
+  bool sendText(const String &text);
+
+  void onBleConnected();
+  void onBleSecurity(bool secured);
+  void onBleDisconnected();
+
+private:
+  struct PendingFrame {
+    uint8_t bytes[MacLinkProtocol::kMaxWireFrameSize];
+    size_t size = 0;
+    size_t offset = 0;
+  };
+
+  static constexpr size_t kAudioChunkBytes = 3200;
+  static constexpr size_t kPendingFrameCount = 2;
+  static constexpr size_t kMaxBleNotification = 517;
+  static constexpr uint32_t kHandshakeTimeoutMs = 1000;
+
+  BLEService *_service = nullptr;
+  BLEServer *_server = nullptr;
+  BLECharacteristic *_control = nullptr;
+  BLECharacteristic *_events = nullptr;
+  BLECharacteristic *_audio = nullptr;
+  WiFiServer _tcpServer{MacLinkProtocol::kTcpPort, 1};
+  WiFiClient _tcpClient;
+  PendingFrame _pending[kPendingFrameCount];
+  MacLinkProtocol::AudioSequence _audioSequence;
+  uint8_t _token[MacLinkProtocol::kTokenSize] = {};
+  uint8_t _handshake[MacLinkProtocol::kHandshakeRequestSize] = {};
+  size_t _handshakeSize = 0;
+  uint32_t _handshakeStartedAt = 0;
+  uint32_t _sessionId = 0;
+  uint32_t _stateVersion = 0;
+  uint16_t _nextFrameId = 1;
+  size_t _pendingHead = 0;
+  size_t _pendingCount = 0;
+  IPAddress _localIp;
+  MacLinkProtocol::Transport _selected = MacLinkProtocol::Transport::None;
+  MacLinkProtocol::Transport _active = MacLinkProtocol::Transport::None;
+  bool _initialized = false;
+  bool _linkConnected = false;
+  bool _linkSecured = false;
+  bool _eventSubscribed = false;
+  bool _audioSubscribed = false;
+  bool _tcpListening = false;
+  bool _tcpAuthenticated = false;
+  bool _sessionActive = false;
+  bool _bootstrapDirty = true;
+  bool _notifyAttempt = false;
+  bool _notifyAccepted = false;
+  const char *_lastError = "";
+
+  void rotateToken();
+  void publishBootstrap();
+  void pollTcp();
+  void startTcpIfNeeded();
+  void stopTcp();
+  void closeTcpClient();
+  void select(MacLinkProtocol::Transport transport);
+  bool transportAvailable(MacLinkProtocol::Transport transport) const;
+  bool sendFrame(MacLinkProtocol::FrameType type, const uint8_t *payload,
+                 size_t payloadSize, bool audioCharacteristic = false);
+  bool sendWire(const uint8_t *wire, size_t wireSize,
+                bool audioCharacteristic);
+  bool sendBleLogical(const uint8_t *logical, size_t logicalSize,
+                      BLECharacteristic *characteristic);
+  int sendTcpBytes(const uint8_t *bytes, size_t size);
+  bool queueTcpFrame(const uint8_t *wire, size_t wireSize, size_t offset);
+  void drainTcpFrames();
+  void clearPending();
+  void failSession(const char *error);
+  void markStateChanged();
+
+  void onWrite(BLECharacteristic *characteristic) override;
+  void onStatus(BLECharacteristic *characteristic, Status status,
+                uint32_t code) override;
+#if defined(CONFIG_NIMBLE_ENABLED)
+  void onWrite(BLECharacteristic *characteristic,
+               ble_gap_conn_desc *desc) override;
+  void onSubscribe(BLECharacteristic *characteristic,
+                   ble_gap_conn_desc *desc, uint16_t subValue) override;
+#endif
+};
