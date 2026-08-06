@@ -92,36 +92,44 @@ static SPMacLinkFrame *SPMacLinkFrameFromLogicalData(NSData *data,
 }
 
 - (NSArray<SPMacLinkFrame *> *)appendData:(NSData *)data error:(NSError **)error {
-    if (data.length > SPMacLinkMaximumBufferedLength || self.buffer.length > SPMacLinkMaximumBufferedLength - data.length) {
-        [self.buffer setLength:0];
-        SPMacLinkSetError(error, @"TCP frame buffer exceeded its limit");
-        return nil;
-    }
-    [self.buffer appendData:data];
-
     NSMutableArray<SPMacLinkFrame *> *frames = [NSMutableArray array];
-    while (self.buffer.length >= 4) {
-        uint32_t length = SPMacLinkReadU32(self.buffer.bytes);
-        if (length < SPMacLinkMinimumFrameLength || length > SPMacLinkMaximumFrameLength) {
-            [self.buffer setLength:0];
-            SPMacLinkSetError(error, @"Invalid TCP frame length");
-            return nil;
-        }
-        if (self.buffer.length < 4 + length) {
-            break;
+    const uint8_t *bytes = data.bytes;
+    NSUInteger offset = 0;
+    while (offset < data.length) {
+        NSUInteger capacity = SPMacLinkMaximumBufferedLength - self.buffer.length;
+        NSUInteger chunkLength = MIN(capacity, data.length - offset);
+        [self.buffer appendBytes:bytes + offset length:chunkLength];
+        offset += chunkLength;
+
+        while (self.buffer.length >= 4) {
+            uint32_t length = SPMacLinkReadU32(self.buffer.bytes);
+            if (length < SPMacLinkMinimumFrameLength || length > SPMacLinkMaximumFrameLength) {
+                [self.buffer setLength:0];
+                SPMacLinkSetError(error, @"Invalid TCP frame length");
+                return nil;
+            }
+            if (self.buffer.length < 4 + length) {
+                break;
+            }
+
+            NSData *logicalFrame = [self.buffer subdataWithRange:NSMakeRange(4, length)];
+            SPMacLinkFrame *frame = SPMacLinkFrameFromLogicalData(logicalFrame,
+                                                                   &_hasExpectedAudioSequence,
+                                                                   &_expectedAudioSequence,
+                                                                   error);
+            if (!frame) {
+                [self.buffer setLength:0];
+                return nil;
+            }
+            [frames addObject:frame];
+            [self.buffer replaceBytesInRange:NSMakeRange(0, 4 + length) withBytes:NULL length:0];
         }
 
-        NSData *logicalFrame = [self.buffer subdataWithRange:NSMakeRange(4, length)];
-        SPMacLinkFrame *frame = SPMacLinkFrameFromLogicalData(logicalFrame,
-                                                               &_hasExpectedAudioSequence,
-                                                               &_expectedAudioSequence,
-                                                               error);
-        if (!frame) {
+        if (self.buffer.length == SPMacLinkMaximumBufferedLength) {
             [self.buffer setLength:0];
+            SPMacLinkSetError(error, @"TCP frame buffer exceeded its limit");
             return nil;
         }
-        [frames addObject:frame];
-        [self.buffer replaceBytesInRange:NSMakeRange(0, 4 + length) withBytes:NULL length:0];
     }
     return frames;
 }

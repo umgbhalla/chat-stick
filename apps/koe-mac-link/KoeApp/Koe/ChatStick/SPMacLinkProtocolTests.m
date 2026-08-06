@@ -31,6 +31,20 @@
     return [NSData dataWithBytes:bytes length:sizeof(bytes)];
 }
 
+- (NSData *)bleFragmentWithFrameID:(uint16_t)frameID
+                             offset:(uint16_t)offset
+                              total:(uint16_t)total
+                            payload:(NSData *)payload {
+    uint8_t header[] = {
+        (uint8_t)(frameID >> 8), (uint8_t)frameID,
+        (uint8_t)(offset >> 8), (uint8_t)offset,
+        (uint8_t)(total >> 8), (uint8_t)total,
+    };
+    NSMutableData *fragment = [NSMutableData dataWithBytes:header length:sizeof(header)];
+    [fragment appendData:payload];
+    return fragment;
+}
+
 - (void)testDecodesFrameSplitAcrossAppends {
     NSData *wire = [self wireFrameWithVersion:1 type:SPMacLinkFrameTypeStart flags:0 sessionID:42 payload:NSData.data];
     SPMacLinkStreamDecoder *decoder = [SPMacLinkStreamDecoder new];
@@ -61,6 +75,22 @@
     XCTAssertEqual(frames[1].type, SPMacLinkFrameTypeStop);
 }
 
+- (void)testDecodesLargeCoalescedFramesInOneAppend {
+    NSData *payload = [NSMutableData dataWithLength:2500];
+    NSData *first = [self wireFrameWithVersion:1 type:SPMacLinkFrameTypeTextUTF8 flags:0 sessionID:1 payload:payload];
+    NSData *second = [self wireFrameWithVersion:1 type:SPMacLinkFrameTypeTextUTF8 flags:0 sessionID:2 payload:payload];
+    NSMutableData *wire = first.mutableCopy;
+    [wire appendData:second];
+    XCTAssertGreaterThan(wire.length, 4100u);
+
+    NSError *error = nil;
+    NSArray<SPMacLinkFrame *> *frames = [[SPMacLinkStreamDecoder new] appendData:wire error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqual(frames.count, 2u);
+    XCTAssertEqual(frames[0].sessionID, 1u);
+    XCTAssertEqual(frames[1].sessionID, 2u);
+}
+
 - (void)testRejectsZeroAndOversizedLengths {
     uint8_t zero[] = {0, 0, 0, 0};
     uint8_t oversized[] = {0, 0, 0x10, 1};
@@ -89,6 +119,67 @@
     XCTAssertEqual([decoder appendData:first error:&error].count, 1u);
     XCTAssertNil(error);
     XCTAssertNil([decoder appendData:gap error:&error]);
+    XCTAssertNotNil(error);
+}
+
+- (void)testAssemblesContiguousBLEFragments {
+    NSData *wire = [self wireFrameWithVersion:1 type:SPMacLinkFrameTypeStart flags:0 sessionID:42 payload:NSData.data];
+    NSData *logical = [wire subdataWithRange:NSMakeRange(4, wire.length - 4)];
+    SPMacLinkFragmentAssembler *assembler = [SPMacLinkFragmentAssembler new];
+    NSError *error = nil;
+
+    XCTAssertNil([assembler appendNotification:[self bleFragmentWithFrameID:7
+                                                                       offset:0
+                                                                        total:(uint16_t)logical.length
+                                                                      payload:[logical subdataWithRange:NSMakeRange(0, 4)]]
+                                      error:&error]);
+    XCTAssertNil(error);
+    SPMacLinkFrame *frame = [assembler appendNotification:[self bleFragmentWithFrameID:7
+                                                                                   offset:4
+                                                                                    total:(uint16_t)logical.length
+                                                                                  payload:[logical subdataWithRange:NSMakeRange(4, 4)]]
+                                                  error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqual(frame.type, SPMacLinkFrameTypeStart);
+    XCTAssertEqual(frame.sessionID, 42u);
+}
+
+- (void)testRejectsOutOfOrderBLEFragmentAndResets {
+    NSData *wire = [self wireFrameWithVersion:1 type:SPMacLinkFrameTypeStart flags:0 sessionID:42 payload:NSData.data];
+    NSData *logical = [wire subdataWithRange:NSMakeRange(4, wire.length - 4)];
+    SPMacLinkFragmentAssembler *assembler = [SPMacLinkFragmentAssembler new];
+    NSError *error = nil;
+
+    XCTAssertNil([assembler appendNotification:[self bleFragmentWithFrameID:7
+                                                                       offset:0
+                                                                        total:(uint16_t)logical.length
+                                                                      payload:[logical subdataWithRange:NSMakeRange(0, 4)]]
+                                      error:&error]);
+    XCTAssertNil([assembler appendNotification:[self bleFragmentWithFrameID:7
+                                                                       offset:6
+                                                                        total:(uint16_t)logical.length
+                                                                      payload:[logical subdataWithRange:NSMakeRange(6, 2)]]
+                                      error:&error]);
+    XCTAssertNotNil(error);
+
+    error = nil;
+    SPMacLinkFrame *frame = [assembler appendNotification:[self bleFragmentWithFrameID:8
+                                                                                   offset:0
+                                                                                    total:(uint16_t)logical.length
+                                                                                  payload:logical]
+                                                  error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqual(frame.type, SPMacLinkFrameTypeStart);
+}
+
+- (void)testRejectsOversizedBLETotal {
+    uint8_t payload = 0;
+    NSError *error = nil;
+    NSData *fragment = [self bleFragmentWithFrameID:1
+                                              offset:0
+                                               total:4097
+                                             payload:[NSData dataWithBytes:&payload length:1]];
+    XCTAssertNil([[SPMacLinkFragmentAssembler new] appendNotification:fragment error:&error]);
     XCTAssertNotNil(error);
 }
 
