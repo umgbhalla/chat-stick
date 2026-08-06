@@ -10,6 +10,15 @@ using namespace MacLinkProtocol;
 int main() {
   assert(static_cast<uint8_t>(Transport::Bluetooth) == 1);
   assert(static_cast<uint8_t>(Transport::WiFi) == 2);
+  assert(audioBackpressureAction(0) == AudioBackpressureAction::SendNow);
+  assert(audioBackpressureAction(1) == AudioBackpressureAction::Queue);
+  assert(audioBackpressureAction(2) == AudioBackpressureAction::Overflow);
+  assert(stopQueueAction(0) == StopQueueAction::SendNow);
+  assert(stopQueueAction(1) == StopQueueAction::WaitForAudio);
+  assert(stopQueueAction(2) == StopQueueAction::WaitForAudio);
+  assert(bleNotificationValueSize(517) == 512);
+  assert(bleNotificationValueSize(23) == 20);
+  assert(bleNotificationValueSize(3) == 0);
   std::array<uint8_t, kMaxWireFrameSize> wire{};
   const uint8_t text[] = {'h', 'i'};
   const size_t textSize =
@@ -21,6 +30,20 @@ int main() {
   assert((wire[6] == 0x12 && wire[7] == 0x34));
   assert((wire[8] == 1 && wire[9] == 2 && wire[10] == 3 && wire[11] == 4));
   assert((wire[12] == 'h' && wire[13] == 'i'));
+
+  std::array<uint8_t, kMaxGattAttributeSize> maximumFragment{};
+  constexpr size_t maximumFragmentPayload =
+      kMaxGattAttributeSize - kBleFragmentHeaderSize;
+  assert(encodeBleFragment(9, 0, kMaxLogicalFrameSize, wire.data(),
+                           maximumFragmentPayload, maximumFragment.data(),
+                           maximumFragment.size()) == kMaxGattAttributeSize);
+  assert(readU16(maximumFragment.data() + 2) == 0);
+  assert(encodeBleFragment(
+             9, maximumFragmentPayload, kMaxLogicalFrameSize,
+             wire.data() + maximumFragmentPayload, maximumFragmentPayload,
+             maximumFragment.data(), maximumFragment.size()) ==
+         kMaxGattAttributeSize);
+  assert(readU16(maximumFragment.data() + 2) == maximumFragmentPayload);
 
   std::array<uint8_t, kMaxPayloadSize> maximum{};
   assert(encodeFrame(FrameType::TextUtf8, 0, 1, maximum.data(),

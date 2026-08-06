@@ -50,8 +50,10 @@ private:
   };
 
   static constexpr size_t kAudioChunkBytes = 3200;
-  static constexpr size_t kPendingFrameCount = 2;
-  static constexpr size_t kMaxBleNotification = 517;
+  static constexpr size_t kPendingFrameCount =
+      MacLinkProtocol::kMaxPendingAudioFrames;
+  static constexpr size_t kStopWireSize =
+      4 + MacLinkProtocol::kLogicalHeaderSize + 4;
   static constexpr uint32_t kHandshakeTimeoutMs = 1000;
 
   BLEService *_service = nullptr;
@@ -62,6 +64,7 @@ private:
   WiFiServer _tcpServer{MacLinkProtocol::kTcpPort, 1};
   WiFiClient _tcpClient;
   PendingFrame _pending[kPendingFrameCount];
+  uint8_t _pendingStop[kStopWireSize] = {};
   MacLinkProtocol::AudioSequence _audioSequence;
   uint8_t _token[MacLinkProtocol::kTokenSize] = {};
   uint8_t _handshake[MacLinkProtocol::kHandshakeRequestSize] = {};
@@ -72,6 +75,8 @@ private:
   uint16_t _nextFrameId = 1;
   size_t _pendingHead = 0;
   size_t _pendingCount = 0;
+  size_t _pendingStopSize = 0;
+  size_t _pendingStopOffset = 0;
   IPAddress _localIp;
   MacLinkProtocol::Transport _selected = MacLinkProtocol::Transport::None;
   MacLinkProtocol::Transport _active = MacLinkProtocol::Transport::None;
@@ -83,6 +88,7 @@ private:
   bool _tcpListening = false;
   bool _tcpAuthenticated = false;
   bool _sessionActive = false;
+  bool _stopPending = false;
   bool _bootstrapDirty = true;
   bool _notifyAttempt = false;
   bool _notifyAccepted = false;
@@ -105,7 +111,9 @@ private:
   int sendTcpBytes(const uint8_t *bytes, size_t size);
   bool queueTcpFrame(const uint8_t *wire, size_t wireSize, size_t offset);
   void drainTcpFrames();
+  bool drainPendingStop();
   void clearPending();
+  void completeSession();
   void failSession(const char *error);
   void markStateChanged();
 

@@ -37,6 +37,29 @@ uint32_t readU32(const uint8_t *input) {
          (static_cast<uint32_t>(input[2]) << 8) | input[3];
 }
 
+AudioBackpressureAction audioBackpressureAction(size_t pendingAudioFrames) {
+  if (pendingAudioFrames == 0) {
+    return AudioBackpressureAction::SendNow;
+  }
+  return pendingAudioFrames < kMaxPendingAudioFrames
+             ? AudioBackpressureAction::Queue
+             : AudioBackpressureAction::Overflow;
+}
+
+StopQueueAction stopQueueAction(size_t pendingAudioFrames) {
+  return pendingAudioFrames == 0 ? StopQueueAction::SendNow
+                                 : StopQueueAction::WaitForAudio;
+}
+
+size_t bleNotificationValueSize(size_t attMtu) {
+  if (attMtu <= 3) {
+    return 0;
+  }
+  const size_t attPayload = attMtu - 3;
+  return attPayload < kMaxGattAttributeSize ? attPayload
+                                             : kMaxGattAttributeSize;
+}
+
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,
                    size_t outputCapacity) {

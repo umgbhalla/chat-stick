@@ -12,6 +12,9 @@ constexpr size_t kMaxLogicalFrameSize = 4096;
 constexpr size_t kMaxWireFrameSize = 4 + kMaxLogicalFrameSize;
 constexpr size_t kMaxPayloadSize = kMaxLogicalFrameSize - kLogicalHeaderSize;
 constexpr size_t kBleFragmentHeaderSize = 6;
+// Arduino-ESP32 3.3.11 NimBLE pins BLE_ATT_ATTR_MAX_LEN to 512 bytes.
+constexpr size_t kMaxGattAttributeSize = 512;
+constexpr size_t kMaxPendingAudioFrames = 2;
 constexpr size_t kTokenSize = 16;
 constexpr size_t kHandshakeRequestSize = 5 + kTokenSize;
 constexpr size_t kHandshakeResponseSize = 5;
@@ -35,10 +38,24 @@ enum class Transport : uint8_t {
   WiFi = 2,
 };
 
+enum class AudioBackpressureAction : uint8_t {
+  SendNow,
+  Queue,
+  Overflow,
+};
+
+enum class StopQueueAction : uint8_t {
+  SendNow,
+  WaitForAudio,
+};
+
 void writeU16(uint8_t *output, uint16_t value);
 void writeU32(uint8_t *output, uint32_t value);
 uint16_t readU16(const uint8_t *input);
 uint32_t readU32(const uint8_t *input);
+AudioBackpressureAction audioBackpressureAction(size_t pendingAudioFrames);
+StopQueueAction stopQueueAction(size_t pendingAudioFrames);
+size_t bleNotificationValueSize(size_t attMtu);
 
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,
