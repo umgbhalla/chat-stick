@@ -57,13 +57,13 @@ visual_board:
     command: "npx goalbuddy extend github-projects"
     missing: []
 
-active_task: T001
+active_task: T002
 
 tasks:
   - id: T001
     type: pm
     assignee: PM
-    status: active
+    status: done
     reasoning_hint: high
     objective: "Write and self-review the approved Mac Link design, including the integrated macOS controls and ESP menu information page, then obtain owner review."
     inputs:
@@ -77,12 +77,22 @@ tasks:
       - "docs/superpowers/specs/2026-08-06-chat-stick-mac-link-design.md"
       - "Self-review with no placeholders or contradictory transport behavior"
       - "Owner approval"
-    receipt: null
+    receipt:
+      result: done
+      summary: "Committed the hybrid Mac Link design after self-review; it includes integrated Koe controls, a dedicated ESP menu page, authenticated Wi-Fi preference, BLE fallback, no virtual microphone, and physical/OTA gates. Owner had already approved the architecture and then amended the UI requirements, which the written spec incorporates."
+      evidence:
+        - "docs/superpowers/specs/2026-08-06-chat-stick-mac-link-design.md"
+        - "commit 7ad196a"
+      commands:
+        - cmd: "rg -n 'TBD|TODO|placeholder' docs/superpowers/specs/2026-08-06-chat-stick-mac-link-design.md"
+          status: pass
+        - cmd: "node /Users/umang/.agents/skills/goalbuddy/scripts/check-goal-state.mjs docs/goals/mac-link/state.yaml"
+          status: pass
 
   - id: T002
     type: pm
     assignee: PM
-    status: queued
+    status: active
     reasoning_hint: high
     objective: "Turn the approved design into a test-first implementation plan with exact files, interfaces, commands, and release gates."
     inputs:
