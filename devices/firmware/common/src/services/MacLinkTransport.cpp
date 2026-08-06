@@ -68,20 +68,20 @@ void MacLinkTransport::poll(IPAddress localIp) {
     _localIp = localIp;
     _bootstrapDirty = true;
     if (_localIp == IPAddress()) {
-      const MacLinkProtocol::SessionState session = sessionSnapshot();
-      if (MacLinkProtocol::activeSessionMustFail(
-              session.active, session.transport,
-              MacLinkProtocol::LinkTeardown::WiFi)) {
-        failSession("Wi-Fi address lost");
-      }
+      const MacLinkProtocol::TeardownClaim teardown =
+          beginTeardown(MacLinkProtocol::LinkTeardown::WiFi);
+      finishTeardownTerminal(teardown.terminal, "Wi-Fi address lost");
       stopTcp();
-      if (_selected == MacLinkProtocol::Transport::WiFi) {
-        select(_audioSubscribed ? MacLinkProtocol::Transport::Bluetooth
-                                : MacLinkProtocol::Transport::None);
+      if (teardown.started) {
+        finishTeardown();
       }
+      select(transportAvailable(MacLinkProtocol::Transport::Bluetooth)
+                 ? MacLinkProtocol::Transport::Bluetooth
+                 : MacLinkProtocol::Transport::None);
     }
   }
-  if (_linkSecured && _eventSubscribed && _bootstrapDirty) {
+  const MacLinkProtocol::SessionState state = sessionSnapshot();
+  if (state.linkSecured && state.eventSubscribed && _bootstrapDirty) {
     publishBootstrap();
   }
   startTcpIfNeeded();
@@ -90,8 +90,11 @@ void MacLinkTransport::poll(IPAddress localIp) {
 }
 
 bool MacLinkTransport::ready() const {
-  return _initialized && _linkSecured && _eventSubscribed &&
-         transportAvailable(_selected);
+  return _initialized && MacLinkProtocol::ready(sessionSnapshot());
+}
+
+bool MacLinkTransport::linkConnected() const {
+  return _linkConnected && sessionSnapshot().linkSecured;
 }
 
 bool MacLinkTransport::sessionActive() const {
@@ -101,7 +104,8 @@ bool MacLinkTransport::sessionActive() const {
 const char *MacLinkTransport::transportName() const {
   const MacLinkProtocol::SessionState session = sessionSnapshot();
   const MacLinkProtocol::Transport transport =
-      session.active ? session.transport : _selected;
+      (session.active || session.terminalPending) ? session.transport
+                                                  : session.selected;
   switch (transport) {
   case MacLinkProtocol::Transport::Bluetooth:
     return "Bluetooth";
@@ -113,25 +117,22 @@ const char *MacLinkTransport::transportName() const {
 }
 
 bool MacLinkTransport::sendStart(uint32_t sessionId) {
-  if (!ready()) {
-    return false;
-  }
-  _audioSequence.reset();
   portENTER_CRITICAL(&_sessionMux);
-  const bool started = !_pendingCount && !_stopPending &&
-                       MacLinkProtocol::beginSession(_session, _selected,
-                                                     sessionId);
+  const MacLinkProtocol::SessionToken session =
+      (!_pendingCount && !_stopPending && _initialized)
+          ? MacLinkProtocol::beginSession(_session, sessionId)
+          : MacLinkProtocol::SessionToken{};
   portEXIT_CRITICAL(&_sessionMux);
-  if (!started) {
+  if (!session.admitted) {
     return false;
   }
-  if (!sendFrameOn(_selected, sessionId, MacLinkProtocol::FrameType::Start,
-                   kStartPayload, sizeof(kStartPayload))) {
-    failSession("Could not start Mac Link");
+  if (!sendFrameOn(session.transport, session.sessionId, session.generation,
+                   MacLinkProtocol::FrameType::Start, kStartPayload,
+                   sizeof(kStartPayload))) {
+    failSession(session.generation, "Could not start Mac Link");
     return false;
   }
-  const MacLinkProtocol::SessionState session = sessionSnapshot();
-  if (!session.active || session.sessionId != sessionId) {
+  if (!canContinue(session.generation)) {
     return false;
   }
   markStateChanged();
@@ -139,87 +140,115 @@ bool MacLinkTransport::sendStart(uint32_t sessionId) {
 }
 
 bool MacLinkTransport::sendAudio(const uint8_t *pcm, size_t pcmSize) {
+  if (!pcm || pcmSize == 0 || pcmSize > kAudioChunkBytes) {
+    return false;
+  }
   portENTER_CRITICAL(&_sessionMux);
-  const MacLinkProtocol::SessionState session = _session;
+  const MacLinkProtocol::AudioClaim audio =
+      MacLinkProtocol::claimAudio(_session);
   const bool stopPending = _stopPending;
   const size_t pendingCount = _pendingCount;
+  const bool tcpAuthenticated = _session.tcpAuthenticated;
   portEXIT_CRITICAL(&_sessionMux);
-  if (!session.active || stopPending || !pcm || pcmSize == 0 ||
-      pcmSize > kAudioChunkBytes) {
+  if (!audio.admitted) {
+    return false;
+  }
+  if (stopPending) {
+    finishAudio(audio.generation);
     return false;
   }
   uint8_t wire[MacLinkProtocol::kMaxWireFrameSize];
-  const size_t wireSize =
-      _audioSequence.encode(session.sessionId, pcm, pcmSize, wire, sizeof(wire));
+  const size_t wireSize = MacLinkProtocol::encodeAudioFrame(
+      audio.sessionId, audio.sequence, pcm, pcmSize, wire, sizeof(wire));
   if (!wireSize) {
+    finishAudio(audio.generation);
     return false;
   }
 
-  if (session.transport == MacLinkProtocol::Transport::Bluetooth) {
-    if (!sendWireOn(session.transport, wire, wireSize, true)) {
-      failSession("Bluetooth link too slow");
+  if (!canFinishAudio(audio.generation)) {
+    finishAudio(audio.generation);
+    return false;
+  }
+  if (audio.transport == MacLinkProtocol::Transport::Bluetooth) {
+    const bool sent = sendWireOn(audio.transport, audio.generation, wire,
+                                 wireSize, true);
+    finishAudio(audio.generation);
+    if (!sent) {
+      failSession(audio.generation, "Bluetooth link too slow");
       return false;
     }
     return true;
   }
-  if (session.transport != MacLinkProtocol::Transport::WiFi ||
-      !_tcpAuthenticated) {
-    failSession("Wi-Fi link lost");
+  if (audio.transport != MacLinkProtocol::Transport::WiFi ||
+      !tcpAuthenticated) {
+    finishAudio(audio.generation);
+    failIo(audio.generation, "Wi-Fi link lost");
     return false;
   }
 
   const MacLinkProtocol::AudioBackpressureAction backpressure =
       MacLinkProtocol::audioBackpressureAction(pendingCount);
   if (backpressure == MacLinkProtocol::AudioBackpressureAction::Queue) {
-    if (!queueTcpFrame(session.sessionId, wire, wireSize, 0)) {
-      failSession("Wi-Fi link too slow");
+    const bool queued = queueTcpFrame(audio.generation, wire, wireSize, 0);
+    finishAudio(audio.generation);
+    if (!queued) {
+      failIo(audio.generation, "Wi-Fi link too slow");
       return false;
     }
     return true;
   }
   if (backpressure == MacLinkProtocol::AudioBackpressureAction::Overflow) {
-    failSession("Wi-Fi link too slow");
+    finishAudio(audio.generation);
+    failIo(audio.generation, "Wi-Fi link too slow");
     return false;
   }
   const int sent = sendTcpBytes(wire, wireSize);
   if (sent == static_cast<int>(wireSize)) {
+    finishAudio(audio.generation);
     return true;
   }
   if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-    failSession("Wi-Fi link lost");
+    finishAudio(audio.generation);
+    failIo(audio.generation, "Wi-Fi link lost");
     return false;
   }
-  if (!queueTcpFrame(session.sessionId, wire, wireSize,
-                     sent > 0 ? static_cast<size_t>(sent) : 0)) {
-    failSession("Wi-Fi link too slow");
+  const bool queued = queueTcpFrame(
+      audio.generation, wire, wireSize,
+      sent > 0 ? static_cast<size_t>(sent) : 0);
+  finishAudio(audio.generation);
+  if (!queued) {
+    failIo(audio.generation, "Wi-Fi link too slow");
     return false;
   }
   return true;
 }
 
 bool MacLinkTransport::sendStop() {
-  const MacLinkProtocol::SessionState session = sessionSnapshot();
-  if (!session.active) {
+  const MacLinkProtocol::SessionToken session =
+      MacLinkProtocol::sessionToken(sessionSnapshot());
+  if (!session.admitted) {
     return false;
   }
   uint8_t payload[4];
-  MacLinkProtocol::writeU32(payload, _audioSequence.next());
   uint8_t stopWire[kStopWireSize];
-  const size_t stopSize = MacLinkProtocol::encodeFrame(
-      MacLinkProtocol::FrameType::Stop, 0, session.sessionId, payload,
-      sizeof(payload), stopWire, sizeof(stopWire));
-  if (!stopSize) {
-    return false;
-  }
-
+  size_t stopSize = 0;
   portENTER_CRITICAL(&_sessionMux);
   const MacLinkProtocol::TerminalClaim claim =
-      MacLinkProtocol::claimTerminal(_session);
-  const size_t pendingAudio = _pendingCount;
-  if (claim.claimed && claim.transport == MacLinkProtocol::Transport::WiFi) {
+      MacLinkProtocol::claimTerminal(_session, session.generation);
+  if (claim.claimed) {
+    MacLinkProtocol::writeU32(payload, claim.nextAudioSequence);
+    stopSize = MacLinkProtocol::encodeFrame(
+        MacLinkProtocol::FrameType::Stop, 0, claim.sessionId, payload,
+        sizeof(payload), stopWire, sizeof(stopWire));
+  }
+  const size_t pendingAudio =
+      _pendingCount + (_session.audioInFlight ? 1 : 0);
+  if (claim.claimed && stopSize &&
+      claim.transport == MacLinkProtocol::Transport::WiFi) {
     std::memcpy(_pendingStop, stopWire, stopSize);
     _pendingStopSize = stopSize;
     _pendingStopOffset = 0;
+    _pendingStopSessionGeneration = claim.generation;
     _stopPending = true;
   } else if (claim.claimed) {
     clearPendingLocked();
@@ -228,21 +257,27 @@ bool MacLinkTransport::sendStop() {
   if (!claim.claimed) {
     return false;
   }
+  if (!stopSize) {
+    finishTerminal(claim.generation);
+    return false;
+  }
 
   if (claim.transport == MacLinkProtocol::Transport::Bluetooth) {
     const bool sent = sendFrameOn(
-        claim.transport, claim.sessionId, MacLinkProtocol::FrameType::Stop,
-        payload, sizeof(payload));
+        claim.transport, claim.sessionId, claim.generation,
+        MacLinkProtocol::FrameType::Stop, payload, sizeof(payload));
     if (!sent) {
       _lastError = "Mac Link did not finish";
     }
+    finishTerminal(claim.generation);
     markStateChanged();
     return sent;
   }
   if (claim.transport != MacLinkProtocol::Transport::WiFi ||
-      !_tcpAuthenticated) {
+      !sessionSnapshot().tcpAuthenticated) {
     _lastError = "Mac Link did not finish";
     closeTcpClient();
+    finishTerminal(claim.generation);
     markStateChanged();
     return false;
   }
@@ -254,9 +289,14 @@ bool MacLinkTransport::sendStop() {
 }
 
 void MacLinkTransport::sendCancel(uint16_t reason) {
+  const MacLinkProtocol::SessionToken session =
+      MacLinkProtocol::sessionToken(sessionSnapshot());
+  if (!session.admitted) {
+    return;
+  }
   bool hadPending = false;
   const MacLinkProtocol::TerminalClaim claim =
-      claimTerminal(true, &hadPending);
+      claimTerminal(session.generation, true, &hadPending);
   if (!claim.claimed) {
     return;
   }
@@ -266,23 +306,25 @@ void MacLinkTransport::sendCancel(uint16_t reason) {
     closeTcpClient();
   } else {
     const bool sent = sendFrameOn(
-        claim.transport, claim.sessionId, MacLinkProtocol::FrameType::Cancel,
-        payload, sizeof(payload));
+        claim.transport, claim.sessionId, claim.generation,
+        MacLinkProtocol::FrameType::Cancel, payload, sizeof(payload));
     if (!sent && claim.transport == MacLinkProtocol::Transport::WiFi) {
       closeTcpClient();
     }
   }
+  finishTerminal(claim.generation);
   markStateChanged();
 }
 
 bool MacLinkTransport::sendText(const String &text) {
-  if (!ready() || sessionActive() ||
+  const MacLinkProtocol::SessionState state = sessionSnapshot();
+  if (!_initialized || !MacLinkProtocol::ready(state) || state.active ||
       text.length() > MacLinkProtocol::kMaxPayloadSize) {
     return false;
   }
-  const MacLinkProtocol::Transport transport = _selected;
+  const MacLinkProtocol::Transport transport = state.selected;
   const bool sent = sendFrameOn(
-      transport, 0, MacLinkProtocol::FrameType::TextUtf8,
+      transport, 0, 0, MacLinkProtocol::FrameType::TextUtf8,
       reinterpret_cast<const uint8_t *>(text.c_str()), text.length());
   if (!sent && transport == MacLinkProtocol::Transport::WiFi) {
     closeTcpClient();
@@ -291,45 +333,45 @@ bool MacLinkTransport::sendText(const String &text) {
 }
 
 void MacLinkTransport::onBleConnected() {
+  const MacLinkProtocol::TeardownClaim teardown =
+      beginTeardown(MacLinkProtocol::LinkTeardown::BleLink);
   _linkConnected = true;
-  _linkSecured = false;
-  _eventSubscribed = false;
-  _audioSubscribed = false;
-  _selected = MacLinkProtocol::Transport::None;
+  finishTeardownTerminal(teardown.terminal, "Mac link reset");
+  stopTcp();
+  if (teardown.started) {
+    finishTeardown();
+  }
   _bootstrapDirty = true;
   markStateChanged();
 }
 
 void MacLinkTransport::onBleSecurity(bool secured) {
-  const MacLinkProtocol::SessionState session = sessionSnapshot();
-  if (!secured && MacLinkProtocol::activeSessionMustFail(
-                      session.active, session.transport,
-                      MacLinkProtocol::LinkTeardown::BleLink)) {
-    failSession("Bluetooth security lost");
-  }
-  _linkSecured = secured;
-  _bootstrapDirty = secured;
-  if (!secured) {
+  if (secured) {
+    portENTER_CRITICAL(&_sessionMux);
+    MacLinkProtocol::setBleSecurity(_session, true);
+    portEXIT_CRITICAL(&_sessionMux);
+  } else {
+    const MacLinkProtocol::TeardownClaim teardown =
+        beginTeardown(MacLinkProtocol::LinkTeardown::BleLink);
+    finishTeardownTerminal(teardown.terminal, "Bluetooth security lost");
     stopTcp();
-    _selected = MacLinkProtocol::Transport::None;
+    if (teardown.started) {
+      finishTeardown();
+    }
   }
+  _bootstrapDirty = secured;
   markStateChanged();
 }
 
 void MacLinkTransport::onBleDisconnected() {
-  const MacLinkProtocol::SessionState session = sessionSnapshot();
-  if (MacLinkProtocol::activeSessionMustFail(
-          session.active, session.transport,
-          MacLinkProtocol::LinkTeardown::BleLink)) {
-    failSession("Mac disconnected");
-  }
+  const MacLinkProtocol::TeardownClaim teardown =
+      beginTeardown(MacLinkProtocol::LinkTeardown::BleLink);
   _linkConnected = false;
-  _linkSecured = false;
-  _eventSubscribed = false;
-  _audioSubscribed = false;
-  _selected = MacLinkProtocol::Transport::None;
-  clearPending();
+  finishTeardownTerminal(teardown.terminal, "Mac disconnected");
   stopTcp();
+  if (teardown.started) {
+    finishTeardown();
+  }
   rotateToken();
   markStateChanged();
 }
@@ -353,13 +395,16 @@ void MacLinkTransport::publishBootstrap() {
   }
   _events->setValue(bootstrap, size);
   _bootstrapDirty = false;
-  if (_linkSecured && _eventSubscribed) {
+  const MacLinkProtocol::SessionState state = sessionSnapshot();
+  if (state.linkSecured && state.eventSubscribed) {
     _events->notify();
   }
 }
 
 void MacLinkTransport::startTcpIfNeeded() {
-  if (_tcpListening || !_linkSecured || !_eventSubscribed ||
+  const MacLinkProtocol::SessionState state = sessionSnapshot();
+  if (_tcpListening || state.tearingDown || !state.linkSecured ||
+      !state.eventSubscribed ||
       _localIp == IPAddress()) {
     return;
   }
@@ -369,22 +414,23 @@ void MacLinkTransport::startTcpIfNeeded() {
 }
 
 void MacLinkTransport::pollTcp() {
-  if (!_tcpListening || !_linkSecured) {
+  const MacLinkProtocol::SessionState initialState = sessionSnapshot();
+  if (!_tcpListening || !initialState.linkSecured ||
+      initialState.tearingDown) {
     return;
   }
   if (!_tcpClient.connected()) {
-    if (_tcpAuthenticated) {
-      _tcpAuthenticated = false;
-      const MacLinkProtocol::SessionState session = sessionSnapshot();
-      if (MacLinkProtocol::activeSessionMustFail(
-              session.active, session.transport,
-              MacLinkProtocol::LinkTeardown::WiFi)) {
-        failSession("Wi-Fi link lost");
+    if (initialState.tcpAuthenticated) {
+      const MacLinkProtocol::TeardownClaim teardown =
+          beginTeardown(MacLinkProtocol::LinkTeardown::WiFi);
+      finishTeardownTerminal(teardown.terminal, "Wi-Fi link lost");
+      closeTcpClient();
+      if (teardown.started) {
+        finishTeardown();
       }
-      if (_selected == MacLinkProtocol::Transport::WiFi) {
-        select(_audioSubscribed ? MacLinkProtocol::Transport::Bluetooth
-                                : MacLinkProtocol::Transport::None);
-      }
+      select(transportAvailable(MacLinkProtocol::Transport::Bluetooth)
+                 ? MacLinkProtocol::Transport::Bluetooth
+                 : MacLinkProtocol::Transport::None);
     }
     closeTcpClient();
   }
@@ -399,7 +445,7 @@ void MacLinkTransport::pollTcp() {
     WiFiClient extra = _tcpServer.accept();
     extra.stop();
   }
-  if (!_tcpClient.connected() || _tcpAuthenticated) {
+  if (!_tcpClient.connected() || sessionSnapshot().tcpAuthenticated) {
     return;
   }
 
@@ -426,7 +472,9 @@ void MacLinkTransport::pollTcp() {
       closeTcpClient();
       return;
     }
-    _tcpAuthenticated = true;
+    portENTER_CRITICAL(&_sessionMux);
+    MacLinkProtocol::setTcpAuthenticated(_session, true);
+    portEXIT_CRITICAL(&_sessionMux);
     markStateChanged();
   } else if (millis() - _handshakeStartedAt > kHandshakeTimeoutMs) {
     closeTcpClient();
@@ -445,66 +493,72 @@ void MacLinkTransport::closeTcpClient() {
   if (_tcpClient) {
     _tcpClient.stop();
   }
-  _tcpAuthenticated = false;
   _handshakeSize = 0;
+  portENTER_CRITICAL(&_sessionMux);
+  MacLinkProtocol::setTcpAuthenticated(_session, false);
+  portEXIT_CRITICAL(&_sessionMux);
   clearPending();
 }
 
 void MacLinkTransport::select(MacLinkProtocol::Transport transport) {
-  if (sessionActive()) {
-    return;
-  }
-  if (!transportAvailable(transport)) {
-    transport = MacLinkProtocol::Transport::None;
-  }
-  if (_selected != transport) {
-    _selected = transport;
+  portENTER_CRITICAL(&_sessionMux);
+  const MacLinkProtocol::Transport previous = _session.selected;
+  const bool selected = MacLinkProtocol::selectTransport(_session, transport);
+  const MacLinkProtocol::Transport current = _session.selected;
+  portEXIT_CRITICAL(&_sessionMux);
+  if (selected && previous != current) {
     markStateChanged();
   }
 }
 
 bool MacLinkTransport::transportAvailable(
     MacLinkProtocol::Transport transport) const {
-  switch (transport) {
-  case MacLinkProtocol::Transport::Bluetooth:
-    return _linkSecured && _eventSubscribed && _audioSubscribed;
-  case MacLinkProtocol::Transport::WiFi:
-    return _linkSecured && _eventSubscribed && _tcpAuthenticated;
-  default:
-    return false;
-  }
+  return MacLinkProtocol::transportAvailable(sessionSnapshot(), transport);
 }
 
 bool MacLinkTransport::sendFrameOn(MacLinkProtocol::Transport transport,
                                    uint32_t sessionId,
+                                   MacLinkProtocol::SessionGeneration generation,
                                    MacLinkProtocol::FrameType type,
                                    const uint8_t *payload, size_t payloadSize,
                                    bool audioCharacteristic) {
   uint8_t wire[MacLinkProtocol::kMaxWireFrameSize];
   const size_t wireSize = MacLinkProtocol::encodeFrame(
       type, 0, sessionId, payload, payloadSize, wire, sizeof(wire));
-  return wireSize &&
-         sendWireOn(transport, wire, wireSize, audioCharacteristic);
+  return wireSize && sendWireOn(transport, generation, wire, wireSize,
+                                audioCharacteristic);
 }
 
 bool MacLinkTransport::sendWireOn(MacLinkProtocol::Transport transport,
+                                  MacLinkProtocol::SessionGeneration generation,
                                   const uint8_t *wire, size_t wireSize,
                                   bool audioCharacteristic) {
+  const MacLinkProtocol::SessionState state = sessionSnapshot();
+  if (generation != 0 &&
+      (state.generation != generation ||
+       (!state.active && !state.terminalPending))) {
+    return false;
+  }
   if (transport == MacLinkProtocol::Transport::WiFi) {
-    return _tcpAuthenticated &&
+    return state.tcpAuthenticated &&
            sendTcpBytes(wire, wireSize) == static_cast<int>(wireSize);
   }
   if (transport == MacLinkProtocol::Transport::Bluetooth) {
     return sendBleLogical(wire + 4, wireSize - 4,
-                          audioCharacteristic ? _audio : _events);
+                          audioCharacteristic ? _audio : _events, generation);
   }
   return false;
 }
 
 bool MacLinkTransport::sendBleLogical(const uint8_t *logical,
                                       size_t logicalSize,
-                                      BLECharacteristic *characteristic) {
-  if (!characteristic || !_audioSubscribed || logicalSize > UINT16_MAX) {
+                                      BLECharacteristic *characteristic,
+                                      MacLinkProtocol::SessionGeneration generation) {
+  const MacLinkProtocol::SessionState initialState = sessionSnapshot();
+  const bool subscribed = characteristic == _audio
+                              ? initialState.audioSubscribed
+                              : initialState.eventSubscribed;
+  if (!characteristic || !subscribed || logicalSize > UINT16_MAX) {
     return false;
   }
   size_t mtu = BLEDevice::getMTU();
@@ -524,6 +578,15 @@ bool MacLinkTransport::sendBleLogical(const uint8_t *logical,
   const uint16_t frameId = _nextFrameId++;
   uint8_t fragment[MacLinkProtocol::kMaxGattAttributeSize];
   for (size_t offset = 0; offset < logicalSize;) {
+    const MacLinkProtocol::SessionState state = sessionSnapshot();
+    if (generation != 0 && state.generation != generation) {
+      return false;
+    }
+    if (!state.linkSecured || state.tearingDown ||
+        (characteristic == _audio ? !state.audioSubscribed
+                                  : !state.eventSubscribed)) {
+      return false;
+    }
     const size_t payloadSize = min(payloadCapacity, logicalSize - offset);
     const size_t fragmentSize = MacLinkProtocol::encodeBleFragment(
         frameId, static_cast<uint16_t>(offset),
@@ -557,13 +620,14 @@ int MacLinkTransport::sendTcpBytes(const uint8_t *bytes, size_t size) {
       ::send(_tcpClient.fd(), bytes, size, MSG_DONTWAIT));
 }
 
-bool MacLinkTransport::queueTcpFrame(uint32_t sessionId, const uint8_t *wire,
-                                     size_t wireSize, size_t offset) {
+bool MacLinkTransport::queueTcpFrame(
+    MacLinkProtocol::SessionGeneration generation, const uint8_t *wire,
+    size_t wireSize, size_t offset) {
   if (wireSize > sizeof(_pending[0].bytes) || offset > wireSize) {
     return false;
   }
   portENTER_CRITICAL(&_sessionMux);
-  if (!_session.active || _session.sessionId != sessionId || _stopPending ||
+  if (!MacLinkProtocol::canFinishAudio(_session, generation) ||
       _pendingCount == kPendingFrameCount) {
     portEXIT_CRITICAL(&_sessionMux);
     return false;
@@ -573,26 +637,36 @@ bool MacLinkTransport::queueTcpFrame(uint32_t sessionId, const uint8_t *wire,
   std::memcpy(pending.bytes, wire, wireSize);
   pending.size = wireSize;
   pending.offset = offset;
+  pending.generation = generation;
   _pendingCount++;
   portEXIT_CRITICAL(&_sessionMux);
   return true;
 }
 
 void MacLinkTransport::drainTcpFrames() {
-  while (_tcpAuthenticated) {
+  while (sessionSnapshot().tcpAuthenticated) {
     uint8_t bytes[MacLinkProtocol::kMaxWireFrameSize];
     size_t remaining = 0;
     size_t offset = 0;
     size_t head = 0;
     uint32_t generation = 0;
+    MacLinkProtocol::SessionGeneration sessionGeneration = 0;
+    bool audioClaimed = false;
     portENTER_CRITICAL(&_sessionMux);
     if (_pendingCount) {
       const PendingFrame &pending = _pending[_pendingHead];
-      head = _pendingHead;
-      offset = pending.offset;
-      remaining = pending.size - pending.offset;
-      generation = _pendingGeneration;
-      std::memcpy(bytes, pending.bytes + pending.offset, remaining);
+      sessionGeneration = pending.generation;
+      audioClaimed =
+          MacLinkProtocol::claimAudioContinuation(_session, sessionGeneration);
+      if (audioClaimed) {
+        head = _pendingHead;
+        offset = pending.offset;
+        remaining = pending.size - pending.offset;
+        generation = _pendingGeneration;
+        std::memcpy(bytes, pending.bytes + pending.offset, remaining);
+      } else {
+        clearPendingLocked();
+      }
     }
     portEXIT_CRITICAL(&_sessionMux);
     if (!remaining) {
@@ -613,16 +687,23 @@ void MacLinkTransport::drainTcpFrames() {
         }
       }
       portEXIT_CRITICAL(&_sessionMux);
+      finishAudio(sessionGeneration);
       continue;
     } else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-      failIo("Wi-Fi link lost");
+      finishAudio(sessionGeneration);
+      failIo(sessionGeneration, "Wi-Fi link lost");
+      break;
+    }
+    if (audioClaimed) {
+      finishAudio(sessionGeneration);
     }
     break;
   }
   portENTER_CRITICAL(&_sessionMux);
-  const bool stopReady = _pendingCount == 0 && _stopPending;
+  const bool stopReady = _pendingCount == 0 && _stopPending &&
+                         _session.audioInFlight == 0;
   portEXIT_CRITICAL(&_sessionMux);
-  if (stopReady && _tcpAuthenticated) {
+  if (stopReady && sessionSnapshot().tcpAuthenticated) {
     drainPendingStop();
   }
 }
@@ -632,19 +713,25 @@ bool MacLinkTransport::drainPendingStop() {
   size_t remaining = 0;
   size_t offset = 0;
   uint32_t generation = 0;
+  MacLinkProtocol::SessionGeneration sessionGeneration = 0;
   portENTER_CRITICAL(&_sessionMux);
-  if (_stopPending && !_pendingCount) {
+  if (_stopPending && !_pendingCount && _session.audioInFlight == 0) {
     offset = _pendingStopOffset;
     remaining = _pendingStopSize - _pendingStopOffset;
     generation = _pendingGeneration;
+    sessionGeneration = _pendingStopSessionGeneration;
     std::memcpy(bytes, _pendingStop + _pendingStopOffset, remaining);
   }
   portEXIT_CRITICAL(&_sessionMux);
   if (!remaining) {
     return true;
   }
-  if (!_tcpAuthenticated) {
-    failIo("Wi-Fi link lost");
+  const MacLinkProtocol::SessionState state = sessionSnapshot();
+  if (state.generation != sessionGeneration || !state.terminalPending) {
+    return false;
+  }
+  if (!state.tcpAuthenticated) {
+    failIo(sessionGeneration, "Wi-Fi link lost");
     return false;
   }
   const int sent = sendTcpBytes(bytes, remaining);
@@ -661,12 +748,13 @@ bool MacLinkTransport::drainPendingStop() {
     }
     portEXIT_CRITICAL(&_sessionMux);
     if (complete) {
+      finishTerminal(sessionGeneration);
       markStateChanged();
     }
     return true;
   }
   if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-    failIo("Wi-Fi link lost");
+    failIo(sessionGeneration, "Wi-Fi link lost");
     return false;
   }
   return true;
@@ -683,6 +771,7 @@ void MacLinkTransport::clearPendingLocked() {
   _pendingCount = 0;
   _pendingStopSize = 0;
   _pendingStopOffset = 0;
+  _pendingStopSessionGeneration = 0;
   _stopPending = false;
   _pendingGeneration++;
 }
@@ -694,11 +783,37 @@ MacLinkProtocol::SessionState MacLinkTransport::sessionSnapshot() const {
   return session;
 }
 
+bool MacLinkTransport::canContinue(
+    MacLinkProtocol::SessionGeneration generation) const {
+  portENTER_CRITICAL(&_sessionMux);
+  const bool current =
+      MacLinkProtocol::canContinueSession(_session, generation);
+  portEXIT_CRITICAL(&_sessionMux);
+  return current;
+}
+
+bool MacLinkTransport::canFinishAudio(
+    MacLinkProtocol::SessionGeneration generation) const {
+  portENTER_CRITICAL(&_sessionMux);
+  const bool current = MacLinkProtocol::canFinishAudio(_session, generation);
+  portEXIT_CRITICAL(&_sessionMux);
+  return current;
+}
+
+void MacLinkTransport::finishAudio(
+    MacLinkProtocol::SessionGeneration generation) {
+  portENTER_CRITICAL(&_sessionMux);
+  MacLinkProtocol::finishAudio(_session, generation);
+  portEXIT_CRITICAL(&_sessionMux);
+}
+
 MacLinkProtocol::TerminalClaim
-MacLinkTransport::claimTerminal(bool clearPendingFrames, bool *hadPending) {
+MacLinkTransport::claimTerminal(
+    MacLinkProtocol::SessionGeneration expectedGeneration,
+    bool clearPendingFrames, bool *hadPending) {
   portENTER_CRITICAL(&_sessionMux);
   const MacLinkProtocol::TerminalClaim claim =
-      MacLinkProtocol::claimTerminal(_session);
+      MacLinkProtocol::claimTerminal(_session, expectedGeneration);
   if (hadPending) {
     *hadPending = claim.claimed && (_pendingCount || _stopPending);
   }
@@ -709,8 +824,35 @@ MacLinkTransport::claimTerminal(bool clearPendingFrames, bool *hadPending) {
   return claim;
 }
 
-void MacLinkTransport::failSession(const char *error) {
-  const MacLinkProtocol::TerminalClaim claim = claimTerminal(true);
+void MacLinkTransport::finishTerminal(
+    MacLinkProtocol::SessionGeneration generation) {
+  portENTER_CRITICAL(&_sessionMux);
+  MacLinkProtocol::finishTerminal(_session, generation);
+  portEXIT_CRITICAL(&_sessionMux);
+}
+
+MacLinkProtocol::TeardownClaim
+MacLinkTransport::beginTeardown(MacLinkProtocol::LinkTeardown teardown) {
+  portENTER_CRITICAL(&_sessionMux);
+  const MacLinkProtocol::TeardownClaim claim =
+      MacLinkProtocol::beginTeardown(_session, teardown);
+  if (claim.terminal.claimed) {
+    clearPendingLocked();
+  }
+  portEXIT_CRITICAL(&_sessionMux);
+  return claim;
+}
+
+void MacLinkTransport::finishTeardown() {
+  portENTER_CRITICAL(&_sessionMux);
+  MacLinkProtocol::finishTeardown(_session);
+  portEXIT_CRITICAL(&_sessionMux);
+}
+
+void MacLinkTransport::failSession(
+    MacLinkProtocol::SessionGeneration generation, const char *error) {
+  const MacLinkProtocol::TerminalClaim claim =
+      claimTerminal(generation, true);
   if (!claim.claimed) {
     return;
   }
@@ -718,24 +860,50 @@ void MacLinkTransport::failSession(const char *error) {
   if (claim.transport == MacLinkProtocol::Transport::Bluetooth) {
     uint8_t payload[2];
     MacLinkProtocol::writeU16(payload, 2);
-    sendFrameOn(claim.transport, claim.sessionId,
+    sendFrameOn(claim.transport, claim.sessionId, claim.generation,
                 MacLinkProtocol::FrameType::Cancel, payload, sizeof(payload));
   } else if (claim.transport == MacLinkProtocol::Transport::WiFi) {
     // A closed authenticated stream is the cancellation signal when its
     // bounded send queue is already full or the socket has failed.
     closeTcpClient();
   }
+  finishTerminal(claim.generation);
   markStateChanged();
   Log::client("MAC_LINK", "%s", error);
 }
 
-void MacLinkTransport::failIo(const char *error) {
-  if (sessionActive()) {
-    failSession(error);
+void MacLinkTransport::failIo(
+    MacLinkProtocol::SessionGeneration generation, const char *error) {
+  const MacLinkProtocol::SessionState state = sessionSnapshot();
+  if (state.generation != generation) {
+    return;
+  }
+  if (state.active) {
+    failSession(generation, error);
+    return;
+  }
+  if (!state.terminalPending) {
     return;
   }
   _lastError = error;
   closeTcpClient();
+  finishTerminal(generation);
+  markStateChanged();
+  Log::client("MAC_LINK", "%s", error);
+}
+
+void MacLinkTransport::finishTeardownTerminal(
+    const MacLinkProtocol::TerminalClaim &claim, const char *error) {
+  if (!claim.claimed) {
+    return;
+  }
+  _lastError = error;
+  if (claim.transport == MacLinkProtocol::Transport::WiFi) {
+    closeTcpClient();
+  } else {
+    clearPending();
+  }
+  finishTerminal(claim.generation);
   markStateChanged();
   Log::client("MAC_LINK", "%s", error);
 }
@@ -743,7 +911,7 @@ void MacLinkTransport::failIo(const char *error) {
 void MacLinkTransport::markStateChanged() { _stateVersion++; }
 
 void MacLinkTransport::onWrite(BLECharacteristic *characteristic) {
-  if (characteristic != _control || !_linkSecured ||
+  if (characteristic != _control || !sessionSnapshot().linkSecured ||
       characteristic->getLength() != 1) {
     return;
   }
@@ -771,20 +939,28 @@ void MacLinkTransport::onWrite(BLECharacteristic *characteristic,
 void MacLinkTransport::onSubscribe(BLECharacteristic *characteristic,
                                    ble_gap_conn_desc *, uint16_t subValue) {
   const bool subscribed = (subValue & kNotifySubscribed) != 0;
-  if (characteristic == _events) {
-    _eventSubscribed = subscribed;
-    _bootstrapDirty = subscribed;
-  } else if (characteristic == _audio) {
-    _audioSubscribed = subscribed;
-  }
-  const MacLinkProtocol::SessionState session = sessionSnapshot();
-  if (!subscribed && MacLinkProtocol::activeSessionMustFail(
-                         session.active, session.transport,
-                         MacLinkProtocol::LinkTeardown::BleLink)) {
-    failSession("Mac Link subscription lost");
-  }
-  if (!transportAvailable(_selected) && !sessionActive()) {
-    _selected = MacLinkProtocol::Transport::None;
+  if (subscribed) {
+    portENTER_CRITICAL(&_sessionMux);
+    if (characteristic == _events) {
+      MacLinkProtocol::setSubscription(
+          _session, MacLinkProtocol::Subscription::Events, true);
+    } else if (characteristic == _audio) {
+      MacLinkProtocol::setSubscription(
+          _session, MacLinkProtocol::Subscription::Audio, true);
+    }
+    portEXIT_CRITICAL(&_sessionMux);
+    if (characteristic == _events) {
+      _bootstrapDirty = true;
+    }
+  } else {
+    const MacLinkProtocol::TeardownClaim teardown =
+        beginTeardown(MacLinkProtocol::LinkTeardown::BleLink);
+    finishTeardownTerminal(teardown.terminal,
+                           "Mac Link subscription lost");
+    stopTcp();
+    if (teardown.started) {
+      finishTeardown();
+    }
   }
   markStateChanged();
 }

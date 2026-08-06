@@ -54,16 +54,58 @@ enum class LinkTeardown : uint8_t {
   BleLink,
 };
 
+enum class Subscription : uint8_t {
+  Events,
+  Audio,
+};
+
+using SessionGeneration = uint64_t;
+
 struct SessionState {
   bool active = false;
+  bool terminalPending = false;
+  bool terminalIoComplete = false;
+  bool tearingDown = false;
+  bool linkSecured = false;
+  bool eventSubscribed = false;
+  bool audioSubscribed = false;
+  bool tcpAuthenticated = false;
+  Transport selected = Transport::None;
   Transport transport = Transport::None;
   uint32_t sessionId = 0;
+  SessionGeneration generation = 0;
+  SessionGeneration nextGeneration = 1;
+  uint32_t nextAudioSequence = 0;
+  uint16_t audioInFlight = 0;
+};
+
+struct SessionToken {
+  bool admitted = false;
+  Transport transport = Transport::None;
+  uint32_t sessionId = 0;
+  SessionGeneration generation = 0;
+  uint32_t nextAudioSequence = 0;
+};
+
+struct AudioClaim {
+  bool admitted = false;
+  Transport transport = Transport::None;
+  uint32_t sessionId = 0;
+  SessionGeneration generation = 0;
+  uint32_t sequence = 0;
 };
 
 struct TerminalClaim {
   bool claimed = false;
   Transport transport = Transport::None;
   uint32_t sessionId = 0;
+  SessionGeneration generation = 0;
+  uint32_t nextAudioSequence = 0;
+};
+
+struct TeardownClaim {
+  bool started = false;
+  TerminalClaim terminal;
 };
 
 void writeU16(uint8_t *output, uint16_t value);
@@ -75,12 +117,36 @@ StopQueueAction stopQueueAction(size_t pendingAudioFrames);
 size_t bleNotificationValueSize(size_t attMtu);
 bool activeSessionMustFail(bool sessionActive, Transport activeTransport,
                            LinkTeardown teardown);
-bool beginSession(SessionState &state, Transport transport, uint32_t sessionId);
-TerminalClaim claimTerminal(SessionState &state);
+void setBleSecurity(SessionState &state, bool secured);
+void setSubscription(SessionState &state, Subscription subscription,
+                     bool subscribed);
+void setTcpAuthenticated(SessionState &state, bool authenticated);
+bool transportAvailable(const SessionState &state, Transport transport);
+bool ready(const SessionState &state);
+bool selectTransport(SessionState &state, Transport transport);
+SessionToken sessionToken(const SessionState &state);
+SessionToken beginSession(SessionState &state, uint32_t sessionId);
+AudioClaim claimAudio(SessionState &state);
+bool claimAudioContinuation(SessionState &state,
+                            SessionGeneration generation);
+bool canContinueSession(const SessionState &state,
+                        SessionGeneration generation);
+bool canFinishAudio(const SessionState &state,
+                    SessionGeneration generation);
+void finishAudio(SessionState &state, SessionGeneration generation);
+TerminalClaim claimTerminal(SessionState &state,
+                            SessionGeneration expectedGeneration);
+void finishTerminal(SessionState &state, SessionGeneration generation);
+TeardownClaim beginTeardown(SessionState &state, LinkTeardown teardown);
+void finishTeardown(SessionState &state);
 
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,
                    size_t outputCapacity);
+
+size_t encodeAudioFrame(uint32_t sessionId, uint32_t sequence,
+                        const uint8_t *pcm, size_t pcmSize, uint8_t *output,
+                        size_t outputCapacity);
 
 size_t encodeBleFragment(uint16_t frameId, uint16_t offset,
                          uint16_t totalLength, const uint8_t *payload,

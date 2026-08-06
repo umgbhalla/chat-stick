@@ -30,16 +30,105 @@ int main() {
   assert(activeSessionMustFail(true, Transport::Bluetooth,
                                LinkTeardown::BleLink));
   SessionState claimedState{};
-  assert(beginSession(claimedState, Transport::WiFi, 77));
-  assert(!beginSession(claimedState, Transport::Bluetooth, 78));
-  const TerminalClaim firstClaim = claimTerminal(claimedState);
+  setBleSecurity(claimedState, true);
+  setSubscription(claimedState, Subscription::Events, true);
+  setSubscription(claimedState, Subscription::Audio, true);
+  assert(selectTransport(claimedState, Transport::Bluetooth));
+  const SessionToken firstSession = beginSession(claimedState, 77);
+  assert(firstSession.admitted);
+  const AudioClaim firstAudioClaim = claimAudio(claimedState);
+  assert(firstAudioClaim.admitted && firstAudioClaim.sequence == 0);
+  assert(!beginSession(claimedState, 78).admitted);
+  const AudioClaim secondAudioClaim = claimAudio(claimedState);
+  assert(secondAudioClaim.admitted && secondAudioClaim.sequence == 1);
+  finishAudio(claimedState, firstAudioClaim.generation);
+  finishAudio(claimedState, secondAudioClaim.generation);
+  const TerminalClaim firstClaim =
+      claimTerminal(claimedState, firstSession.generation);
   assert(firstClaim.claimed);
-  assert(firstClaim.transport == Transport::WiFi);
+  assert(firstClaim.transport == Transport::Bluetooth);
   assert(firstClaim.sessionId == 77);
+  assert(firstClaim.nextAudioSequence == 2);
   assert(!claimedState.active);
-  assert(claimedState.transport == Transport::None);
-  const TerminalClaim secondClaim = claimTerminal(claimedState);
+  const TerminalClaim secondClaim =
+      claimTerminal(claimedState, firstSession.generation);
   assert(!secondClaim.claimed);
+  finishTerminal(claimedState, firstClaim.generation);
+
+  // A stale STOP prepared for session A cannot terminate a newer session B.
+  const SessionToken sessionA = beginSession(claimedState, 100);
+  assert(sessionA.admitted);
+  const TerminalClaim endA =
+      claimTerminal(claimedState, sessionA.generation);
+  assert(endA.claimed);
+  finishTerminal(claimedState, endA.generation);
+  const SessionToken sessionB = beginSession(claimedState, 101);
+  assert(sessionB.admitted && sessionB.generation != sessionA.generation);
+  assert(!claimTerminal(claimedState, sessionA.generation).claimed);
+  assert(claimedState.active && claimedState.sessionId == 101);
+
+  // Stale AUDIO work from A cannot send, queue, or fail B. An admitted audio
+  // operation also keeps the next generation closed until it has returned.
+  const TerminalClaim endB =
+      claimTerminal(claimedState, sessionB.generation);
+  assert(endB.claimed);
+  finishTerminal(claimedState, endB.generation);
+  const SessionToken audioA = beginSession(claimedState, 200);
+  const AudioClaim audioLease = claimAudio(claimedState);
+  assert(audioLease.admitted);
+  const TerminalClaim stopAudioA =
+      claimTerminal(claimedState, audioA.generation);
+  assert(stopAudioA.claimed);
+  assert(canFinishAudio(claimedState, audioLease.generation));
+  finishTerminal(claimedState, stopAudioA.generation);
+  assert(!beginSession(claimedState, 201).admitted);
+  assert(!canContinueSession(claimedState, audioA.generation));
+  finishAudio(claimedState, audioLease.generation);
+  const SessionToken audioB = beginSession(claimedState, 201);
+  assert(audioB.admitted);
+  assert(!canContinueSession(claimedState, audioA.generation));
+  assert(!claimAudioContinuation(claimedState, audioA.generation));
+  assert(!claimTerminal(claimedState, audioA.generation).claimed);
+  assert(claimedState.active && claimedState.generation == audioB.generation);
+  const TerminalClaim endAudioB =
+      claimTerminal(claimedState, audioB.generation);
+  finishTerminal(claimedState, endAudioB.generation);
+
+  // Teardown closes admission and invalidates readiness before returning the
+  // old session's terminal claim, so a reentrant START cannot strand session B.
+  assert(selectTransport(claimedState, Transport::Bluetooth));
+  const SessionToken teardownA = beginSession(claimedState, 300);
+  assert(teardownA.admitted);
+  const TeardownClaim teardown =
+      beginTeardown(claimedState, LinkTeardown::BleLink);
+  assert(teardown.started && teardown.terminal.claimed);
+  assert(claimedState.tearingDown);
+  assert(!ready(claimedState));
+  assert(claimedState.selected == Transport::None);
+  assert(!beginSession(claimedState, 301).admitted);
+  finishTerminal(claimedState, teardown.terminal.generation);
+  finishTeardown(claimedState);
+  assert(!claimedState.tearingDown);
+  assert(!ready(claimedState));
+  assert(!beginSession(claimedState, 301).admitted);
+
+  // Link loss owns and completes an already-claimed terminal generation too;
+  // otherwise a queued Wi-Fi STOP would leave START admission closed forever.
+  setBleSecurity(claimedState, true);
+  setSubscription(claimedState, Subscription::Events, true);
+  setTcpAuthenticated(claimedState, true);
+  assert(selectTransport(claimedState, Transport::WiFi));
+  const SessionToken pendingStop = beginSession(claimedState, 400);
+  const TerminalClaim pendingStopClaim =
+      claimTerminal(claimedState, pendingStop.generation);
+  assert(pendingStopClaim.claimed);
+  const TeardownClaim pendingStopTeardown =
+      beginTeardown(claimedState, LinkTeardown::WiFi);
+  assert(pendingStopTeardown.terminal.claimed);
+  assert(pendingStopTeardown.terminal.generation == pendingStop.generation);
+  finishTerminal(claimedState, pendingStopTeardown.terminal.generation);
+  finishTeardown(claimedState);
+  assert(!claimedState.terminalPending);
   std::array<uint8_t, kMaxWireFrameSize> wire{};
   const uint8_t text[] = {'h', 'i'};
   const size_t textSize =

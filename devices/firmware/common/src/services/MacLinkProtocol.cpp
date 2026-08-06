@@ -6,6 +6,17 @@ namespace MacLinkProtocol {
 namespace {
 constexpr uint8_t kMagicAndVersion[] = {'M', 'L', 'N', 'K', kVersion};
 
+void settleTerminal(SessionState &state) {
+  if (!state.terminalPending || !state.terminalIoComplete ||
+      state.audioInFlight) {
+    return;
+  }
+  state.terminalPending = false;
+  state.terminalIoComplete = false;
+  state.transport = Transport::None;
+  state.sessionId = 0;
+}
+
 void encodeLogicalHeader(FrameType type, uint16_t flags, uint32_t sessionId,
                          uint8_t *output) {
   output[0] = kVersion;
@@ -68,24 +79,184 @@ bool activeSessionMustFail(bool sessionActive, Transport activeTransport,
   return teardown == LinkTeardown::BleLink || activeTransport == Transport::WiFi;
 }
 
-bool beginSession(SessionState &state, Transport transport,
-                  uint32_t sessionId) {
-  if (state.active || transport == Transport::None) {
+void setBleSecurity(SessionState &state, bool secured) {
+  if (secured && state.tearingDown) {
+    return;
+  }
+  state.linkSecured = secured;
+  if (!secured && !state.active && !state.terminalPending) {
+    state.selected = Transport::None;
+  }
+}
+
+void setSubscription(SessionState &state, Subscription subscription,
+                     bool subscribed) {
+  if (subscribed && state.tearingDown) {
+    return;
+  }
+  if (subscription == Subscription::Events) {
+    state.eventSubscribed = subscribed;
+  } else {
+    state.audioSubscribed = subscribed;
+  }
+  if (!subscribed && !state.active && !state.terminalPending &&
+      !transportAvailable(state, state.selected)) {
+    state.selected = Transport::None;
+  }
+}
+
+void setTcpAuthenticated(SessionState &state, bool authenticated) {
+  if (authenticated && state.tearingDown) {
+    return;
+  }
+  state.tcpAuthenticated = authenticated;
+  if (!authenticated && !state.active && !state.terminalPending &&
+      state.selected == Transport::WiFi) {
+    state.selected = Transport::None;
+  }
+}
+
+bool transportAvailable(const SessionState &state, Transport transport) {
+  if (!state.linkSecured || !state.eventSubscribed) {
     return false;
   }
-  state = {true, transport, sessionId};
+  if (transport == Transport::Bluetooth) {
+    return state.audioSubscribed;
+  }
+  return transport == Transport::WiFi && state.tcpAuthenticated;
+}
+
+bool ready(const SessionState &state) {
+  return !state.tearingDown && !state.terminalPending &&
+         transportAvailable(state, state.selected);
+}
+
+bool selectTransport(SessionState &state, Transport transport) {
+  if (state.active || state.terminalPending || state.tearingDown) {
+    return false;
+  }
+  if (!transportAvailable(state, transport)) {
+    transport = Transport::None;
+  }
+  state.selected = transport;
   return true;
 }
 
-TerminalClaim claimTerminal(SessionState &state) {
+SessionToken sessionToken(const SessionState &state) {
   if (!state.active) {
     return {};
   }
-  const TerminalClaim claim{true, state.transport, state.sessionId};
-  state.active = false;
-  state.transport = Transport::None;
+  return {true, state.transport, state.sessionId, state.generation,
+          state.nextAudioSequence};
+}
+
+SessionToken beginSession(SessionState &state, uint32_t sessionId) {
+  if (state.active || state.terminalPending || state.tearingDown ||
+      state.audioInFlight || !transportAvailable(state, state.selected)) {
+    return {};
+  }
+  SessionGeneration generation = state.nextGeneration++;
+  if (generation == 0) {
+    generation = state.nextGeneration++;
+  }
+  state.active = true;
+  state.transport = state.selected;
+  state.sessionId = sessionId;
+  state.generation = generation;
+  state.nextAudioSequence = 0;
+  return sessionToken(state);
+}
+
+AudioClaim claimAudio(SessionState &state) {
+  if (!state.active || state.tearingDown || state.audioInFlight == UINT16_MAX) {
+    return {};
+  }
+  const AudioClaim claim{true, state.transport, state.sessionId,
+                         state.generation, state.nextAudioSequence++};
+  state.audioInFlight++;
   return claim;
 }
+
+bool claimAudioContinuation(SessionState &state,
+                            SessionGeneration generation) {
+  if (!canFinishAudio(state, generation) ||
+      state.audioInFlight == UINT16_MAX) {
+    return false;
+  }
+  state.audioInFlight++;
+  return true;
+}
+
+bool canContinueSession(const SessionState &state,
+                        SessionGeneration generation) {
+  return state.active && !state.tearingDown && state.generation == generation;
+}
+
+bool canFinishAudio(const SessionState &state,
+                    SessionGeneration generation) {
+  return !state.tearingDown && state.generation == generation &&
+         (state.active || state.terminalPending);
+}
+
+void finishAudio(SessionState &state, SessionGeneration generation) {
+  if (state.generation != generation || !state.audioInFlight) {
+    return;
+  }
+  state.audioInFlight--;
+  settleTerminal(state);
+}
+
+TerminalClaim claimTerminal(SessionState &state,
+                            SessionGeneration expectedGeneration) {
+  if (!state.active || state.generation != expectedGeneration) {
+    return {};
+  }
+  const TerminalClaim claim{true, state.transport, state.sessionId,
+                            state.generation, state.nextAudioSequence};
+  state.active = false;
+  state.terminalPending = true;
+  state.terminalIoComplete = false;
+  return claim;
+}
+
+void finishTerminal(SessionState &state, SessionGeneration generation) {
+  if (!state.terminalPending || state.generation != generation) {
+    return;
+  }
+  state.terminalIoComplete = true;
+  settleTerminal(state);
+}
+
+TeardownClaim beginTeardown(SessionState &state, LinkTeardown teardown) {
+  if (state.tearingDown) {
+    return {};
+  }
+  state.tearingDown = true;
+  if (teardown == LinkTeardown::BleLink) {
+    state.linkSecured = false;
+    state.eventSubscribed = false;
+    state.audioSubscribed = false;
+    state.tcpAuthenticated = false;
+    state.selected = Transport::None;
+  } else {
+    state.tcpAuthenticated = false;
+    if (state.selected == Transport::WiFi) {
+      state.selected = Transport::None;
+    }
+  }
+
+  TeardownClaim claim;
+  claim.started = true;
+  if (state.active && activeSessionMustFail(true, state.transport, teardown)) {
+    claim.terminal = claimTerminal(state, state.generation);
+  } else if (state.terminalPending) {
+    claim.terminal = {true, state.transport, state.sessionId, state.generation,
+                      state.nextAudioSequence};
+  }
+  return claim;
+}
+
+void finishTeardown(SessionState &state) { state.tearingDown = false; }
 
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,
@@ -101,6 +272,23 @@ size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
   if (payloadSize) {
     std::memcpy(output + 4 + kLogicalHeaderSize, payload, payloadSize);
   }
+  return wireSize;
+}
+
+size_t encodeAudioFrame(uint32_t sessionId, uint32_t sequence,
+                        const uint8_t *pcm, size_t pcmSize, uint8_t *output,
+                        size_t outputCapacity) {
+  const size_t payloadSize = 4 + pcmSize;
+  const size_t logicalSize = kLogicalHeaderSize + payloadSize;
+  const size_t wireSize = 4 + logicalSize;
+  if (!pcm || !output || payloadSize > kMaxPayloadSize ||
+      outputCapacity < wireSize) {
+    return 0;
+  }
+  writeU32(output, static_cast<uint32_t>(logicalSize));
+  encodeLogicalHeader(FrameType::Audio, 0, sessionId, output + 4);
+  writeU32(output + 4 + kLogicalHeaderSize, sequence);
+  std::memcpy(output + 4 + kLogicalHeaderSize + 4, pcm, pcmSize);
   return wireSize;
 }
 
@@ -167,17 +355,11 @@ size_t encodeBootstrap(const char *deviceId, const uint8_t ip[4], uint16_t port,
 size_t AudioSequence::encode(uint32_t sessionId, const uint8_t *pcm,
                              size_t pcmSize, uint8_t *output,
                              size_t outputCapacity) {
-  const size_t payloadSize = 4 + pcmSize;
-  const size_t logicalSize = kLogicalHeaderSize + payloadSize;
-  const size_t wireSize = 4 + logicalSize;
-  if (!pcm || !output || payloadSize > kMaxPayloadSize ||
-      outputCapacity < wireSize) {
-    return 0;
+  const size_t wireSize = encodeAudioFrame(sessionId, _next, pcm, pcmSize,
+                                           output, outputCapacity);
+  if (wireSize) {
+    _next++;
   }
-  writeU32(output, static_cast<uint32_t>(logicalSize));
-  encodeLogicalHeader(FrameType::Audio, 0, sessionId, output + 4);
-  writeU32(output + 4 + kLogicalHeaderSize, _next++);
-  std::memcpy(output + 4 + kLogicalHeaderSize + 4, pcm, pcmSize);
   return wireSize;
 }
 
