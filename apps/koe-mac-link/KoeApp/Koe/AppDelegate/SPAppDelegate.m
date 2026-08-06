@@ -262,8 +262,13 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
         sp_core_free_string(rawProvider);
     }
 
-    // Check permissions
-    [self.permissionManager checkAllPermissionsWithCompletion:^(BOOL micGranted, BOOL accessibilityGranted, BOOL inputMonitoringGranted) {
+    [self checkStartupPermissions];
+}
+
+- (void)checkStartupPermissions {
+    BOOL requestMicrophone = self.chatStickInputRouter.acceptsLocalCapture;
+    [self.permissionManager checkPermissionsRequestingMicrophone:requestMicrophone
+                                                      completion:^(BOOL micGranted, BOOL accessibilityGranted, BOOL inputMonitoringGranted) {
         NSLog(@"[Koe] Permissions — mic:%d accessibility:%d inputMonitoring:%d",
               micGranted, accessibilityGranted, inputMonitoringGranted);
 
@@ -720,21 +725,34 @@ static BOOL configFlagEnabledWithDefault(const char *keyPath, BOOL defaultValue)
     if (self.chatStickInputRouter.inputSource == source) return;
 
     [self cancelPendingSessionEnd];
+    BOOL cancelledChatStickSession = self.chatStickInputRouter.isSessionActive;
     [self.chatStickInputRouter handleDisconnect];
     [self.audioCaptureManager cancelPreCapture];
     [self.audioCaptureManager stopCapture];
-    [self.rustBridge cancelSession];
+    if (!cancelledChatStickSession) [self.rustBridge cancelSession];
     self.sessionWantsAudioCapture = NO;
     self.chatStickInputRouter.inputSource = source;
     SPChatStickSaveInputSource(source);
 
-    self.audioPreparationEnabled = source == SPChatStickInputSourceMacMicrophone &&
-                                   [self.permissionManager isMicrophoneGranted];
-    if (self.audioPreparationEnabled) {
-        [self prepareAudioQueueForResolvedDevice];
-    } else {
+    if (source == SPChatStickInputSourceChatStick) {
+        self.audioPreparationEnabled = NO;
         [self.audioCaptureManager shutdown];
+        return;
     }
+
+    [self.permissionManager requestMicrophonePermissionWithCompletion:^(BOOL granted) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.chatStickInputRouter.inputSource != SPChatStickInputSourceMacMicrophone) return;
+            self.audioPreparationEnabled = granted;
+            if (granted) {
+                [self prepareAudioQueueForResolvedDevice];
+            } else {
+                [self.cuePlayer playError];
+                [self.permissionManager showPermissionAlertForType:SPPermissionTypeMicrophone
+                                                       settingsURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"]];
+            }
+        });
+    }];
 }
 
 - (void)chatStickLinkManager:(SPChatStickLinkManager *)manager didChangeState:(SPMacLinkState)state {

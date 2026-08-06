@@ -112,26 +112,50 @@ targets:
     type: bundle.unit-test
     platform: macOS
     sources:
+      - path: Koe
+        excludes:
+          - "*.entitlements"
+          - "**/*Tests.m"
+          - "main.m"
       - path: Koe/AppDelegate/SPAppDelegateLogicTests.m
-      - path: Koe/Hotkey/SPHotkeyMonitor.m
-      - path: Koe/History/SPHistoryManager.m
       - path: Koe/History/SPHistoryManagerTests.m
-      - path: Koe/Clipboard/SPClipboardManager.m
-      - path: Koe/Clipboard/SPClipboardRestorePolicy.m
       - path: Koe/Clipboard/SPClipboardRestorePolicyTests.m
       - path: Koe/ChatStick/SPMacLinkProtocolTests.m
-      - path: Koe/ChatStick/SPMacLinkProtocol.m
       - path: Koe/ChatStick/SPChatStickLinkManagerTests.m
-      - path: Koe/ChatStick/SPChatStickLinkManager.m
-      - path: Koe/ChatStick/SPChatStickInputRouter.m
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.umgbhalla.chatstick.koe.logic-tests
         CLANG_ENABLE_OBJC_ARC: YES
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/../koe-core/target"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/../target/release"
+        OTHER_LDFLAGS:
+          - "-lkoe_core"
+          - "-lc++"
+          - "-lSystem"
+          - "-lresolv"
+          - "-framework Security"
+          - "-framework CoreFoundation"
+          - "-framework UserNotifications"
+          - "-framework SystemConfiguration"
+    dependencies:
+      - package: KoeAppleSpeech
+        product: KoeAppleSpeech
     frameworks:
       - XCTest
-      - Foundation
+      - AVFoundation
+      - AppKit
+      - ApplicationServices
+      - Carbon
       - CoreBluetooth
+      - CoreAudio
+      - AudioToolbox
       - Network
+      - ServiceManagement
+      - Speech
+      - UserNotifications
       - sdk: libsqlite3.tbd

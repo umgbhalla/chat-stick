@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 
+NS_ASSUME_NONNULL_BEGIN
+
 typedef void (^SPPermissionCheckCompletion)(BOOL micGranted, BOOL accessibilityGranted, BOOL inputMonitoringGranted);
 
 /// Permission identifiers for alert throttling.
@@ -13,6 +15,9 @@ typedef NS_ENUM(NSInteger, SPPermissionType) {
 @interface SPPermissionManager : NSObject
 
 - (void)checkAllPermissionsWithCompletion:(SPPermissionCheckCompletion)completion;
+- (void)checkPermissionsRequestingMicrophone:(BOOL)requestMicrophone
+                                  completion:(SPPermissionCheckCompletion)completion;
+- (void)requestMicrophonePermissionWithCompletion:(void (^)(BOOL granted))completion;
 - (BOOL)isMicrophoneGranted;
 - (BOOL)isAccessibilityGranted;
 - (void)requestAccessibilityPermission;
@@ -43,3 +48,5 @@ typedef NS_ENUM(NSInteger, SPPermissionType) {
 - (void)resetDontRemindForType:(SPPermissionType)type;
 
 @end
+
+NS_ASSUME_NONNULL_END

@@ -1,8 +1,11 @@
 #import <XCTest/XCTest.h>
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
+#import "SPAppDelegate.h"
+#import "SPAudioCaptureManager.h"
 #import "SPHotkeyMonitor.h"
 #import "SPChatStickInputRouter.h"
+#import "SPPermissionManager.h"
 
 @interface SPChatStickInputRouterRecorder : NSObject <SPChatStickInputRouterDelegate>
 @property (nonatomic, strong) NSMutableArray<NSString *> *events;
@@ -40,6 +43,122 @@
     [self.events addObject:@"deliver"];
 }
 
+@end
+
+@interface SPRustBridgeRoutingSpy : SPRustBridge
+@property (nonatomic, strong) NSMutableArray<NSString *> *events;
+@property (nonatomic, strong) NSData *audio;
+@property (nonatomic, assign) NSInteger cancelCount;
+@end
+
+@implementation SPRustBridgeRoutingSpy
+
+- (instancetype)init {
+    self = [super initWithDelegate:nil];
+    if (self) _events = [NSMutableArray array];
+    return self;
+}
+
+- (BOOL)beginSessionWithMode:(SPSessionModeObjC)mode {
+    [self.events addObject:@"begin"];
+    return YES;
+}
+
+- (void)pushAudioFrame:(const void *)buffer length:(uint32_t)length timestamp:(uint64_t)timestamp {
+    self.audio = [NSData dataWithBytes:buffer length:length];
+    [self.events addObject:@"audio"];
+}
+
+- (void)endSession {
+    [self.events addObject:@"end"];
+}
+
+- (void)cancelSession {
+    self.cancelCount += 1;
+    [self.events addObject:@"cancel"];
+}
+
+- (uint64_t)currentSessionToken {
+    return 7;
+}
+
+@end
+
+@interface SPAudioCaptureRoutingSpy : SPAudioCaptureManager
+@property (nonatomic, assign) NSInteger localCaptureTouchCount;
+@end
+
+@implementation SPAudioCaptureRoutingSpy
+
+- (void)setInputDeviceID:(AudioDeviceID)deviceID {
+    self.localCaptureTouchCount += 1;
+}
+
+- (BOOL)beginPreCapture {
+    self.localCaptureTouchCount += 1;
+    return YES;
+}
+
+- (void)cancelPreCapture {
+    self.localCaptureTouchCount += 1;
+}
+
+- (BOOL)startCaptureWithAudioCallback:(SPAudioFrameCallback)callback includePreRoll:(BOOL)includePreRoll {
+    self.localCaptureTouchCount += 1;
+    return YES;
+}
+
+- (void)stopCapture {
+    self.localCaptureTouchCount += 1;
+}
+
+@end
+
+@interface SPPermissionRoutingSpy : SPPermissionManager
+@property (nonatomic, assign) BOOL startupRequestedMicrophone;
+@property (nonatomic, assign) NSInteger microphoneRequestCount;
+@end
+
+
+@implementation SPPermissionRoutingSpy
+
+- (void)checkPermissionsRequestingMicrophone:(BOOL)requestMicrophone
+                                  completion:(SPPermissionCheckCompletion)completion {
+    self.startupRequestedMicrophone = requestMicrophone;
+}
+
+- (void)requestMicrophonePermissionWithCompletion:(void (^)(BOOL granted))completion {
+    self.microphoneRequestCount += 1;
+    completion(YES);
+}
+
+@end
+
+
+@interface SPDeliverySeamAppDelegate : SPAppDelegate
+@property (nonatomic, strong) NSMutableArray<NSString *> *deliveredTexts;
+@end
+
+
+@implementation SPDeliverySeamAppDelegate
+
+- (instancetype)init {
+    self = [super init];
+    if (self) _deliveredTexts = [NSMutableArray array];
+    return self;
+}
+
+- (void)deliverFinalText:(NSString *)text {
+    [self.deliveredTexts addObject:text];
+}
+
+@end
+
+
+@interface SPAppDelegate (LogicTests)
+- (void)checkStartupPermissions;
+- (void)applyChatStickInputSource:(SPChatStickInputSource)source;
+- (void)deliverFinalText:(NSString *)text;
 @end
 
 @interface SPMacLinkFrame (AppDelegateLogicTests)
@@ -215,6 +334,93 @@ static void SPInstallCurrentModifierFlagsStub(void) {
 
     XCTAssertEqualObjects(recorder.events, (@[@"deliver"]));
     XCTAssertEqualObjects(recorder.text, @"same delivery");
+}
+
+- (void)testAppDelegateRoutesChatStickSessionThroughRustBridgeInOrder {
+    SPAppDelegate *delegate = [SPAppDelegate new];
+    SPRustBridgeRoutingSpy *bridge = [SPRustBridgeRoutingSpy new];
+    SPChatStickInputRouter *router = [SPChatStickInputRouter new];
+    router.inputSource = SPChatStickInputSourceChatStick;
+    router.delegate = delegate;
+    delegate.rustBridge = bridge;
+    delegate.chatStickInputRouter = router;
+    const uint8_t payload[] = {0, 0, 0, 1, 0x34, 0x12};
+
+    [router handleFrame:[self chatStickFrame:SPMacLinkFrameTypeStart payload:nil]];
+    [router handleFrame:[self chatStickFrame:SPMacLinkFrameTypeAudio
+                                         payload:[NSData dataWithBytes:payload length:sizeof(payload)]]];
+    [router handleFrame:[self chatStickFrame:SPMacLinkFrameTypeStop payload:nil]];
+
+    XCTAssertEqualObjects(bridge.events, (@[@"begin", @"audio", @"end"]));
+    XCTAssertEqualObjects(bridge.audio, [NSData dataWithBytes:payload + 4 length:2]);
+}
+
+- (void)testAppDelegateSuppressesEveryLocalCaptureHotkeyPathForChatStickSource {
+    SPAppDelegate *delegate = [SPAppDelegate new];
+    SPAudioCaptureRoutingSpy *audio = [SPAudioCaptureRoutingSpy new];
+    SPChatStickInputRouter *router = [SPChatStickInputRouter new];
+    router.inputSource = SPChatStickInputSourceChatStick;
+    delegate.audioCaptureManager = audio;
+    delegate.chatStickInputRouter = router;
+
+    [delegate hotkeyMonitorDidBeginTrigger];
+    [delegate hotkeyMonitorDidCancelTrigger];
+    [delegate hotkeyMonitorDidDetectHoldStart];
+    [delegate hotkeyMonitorDidDetectHoldEnd];
+    [delegate hotkeyMonitorDidDetectTapStart];
+    [delegate hotkeyMonitorDidDetectTapEnd];
+
+    XCTAssertEqual(audio.localCaptureTouchCount, 0);
+}
+
+- (void)testAppDelegateRoutesDeviceTextAndAsrTextThroughSameDeliverySeam {
+    SPDeliverySeamAppDelegate *delegate = [SPDeliverySeamAppDelegate new];
+
+    [delegate chatStickInputRouter:nil deliverFinalText:@"device text"];
+    [delegate rustBridgeDidReceiveFinalText:@"asr text"];
+
+    XCTAssertEqualObjects(delegate.deliveredTexts, (@[@"device text", @"asr text"]));
+}
+
+- (void)testAppDelegateStartupDoesNotRequestMicrophoneForChatStickSource {
+    SPAppDelegate *delegate = [SPAppDelegate new];
+    SPPermissionRoutingSpy *permissions = [SPPermissionRoutingSpy new];
+    SPChatStickInputRouter *router = [SPChatStickInputRouter new];
+    router.inputSource = SPChatStickInputSourceChatStick;
+    delegate.permissionManager = permissions;
+    delegate.chatStickInputRouter = router;
+
+    [delegate checkStartupPermissions];
+
+    XCTAssertFalse(permissions.startupRequestedMicrophone);
+}
+
+- (void)testAppDelegateRequestsMicrophoneWhenSwitchingToLocalSource {
+    SPAppDelegate *delegate = [SPAppDelegate new];
+    SPPermissionRoutingSpy *permissions = [SPPermissionRoutingSpy new];
+    SPChatStickInputRouter *router = [SPChatStickInputRouter new];
+    router.inputSource = SPChatStickInputSourceChatStick;
+    delegate.permissionManager = permissions;
+    delegate.chatStickInputRouter = router;
+
+    [delegate applyChatStickInputSource:SPChatStickInputSourceMacMicrophone];
+
+    XCTAssertEqual(permissions.microphoneRequestCount, 1);
+}
+
+- (void)testAppDelegateSourceSwitchCancelsActiveChatStickSessionOnce {
+    SPAppDelegate *delegate = [SPAppDelegate new];
+    SPRustBridgeRoutingSpy *bridge = [SPRustBridgeRoutingSpy new];
+    SPChatStickInputRouter *router = [SPChatStickInputRouter new];
+    router.inputSource = SPChatStickInputSourceChatStick;
+    router.delegate = delegate;
+    delegate.rustBridge = bridge;
+    delegate.chatStickInputRouter = router;
+
+    [router handleFrame:[self chatStickFrame:SPMacLinkFrameTypeStart payload:nil]];
+    [delegate applyChatStickInputSource:SPChatStickInputSourceMacMicrophone];
+
+    XCTAssertEqual(bridge.cancelCount, 1);
 }
 
 - (void)testTriggerDownBeginsAudioBeforeHoldClassification {

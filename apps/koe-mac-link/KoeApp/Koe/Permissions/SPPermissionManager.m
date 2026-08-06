@@ -11,15 +11,25 @@ static NSString *const kDontRemindPrefix = @"KoePermissionDontRemind_";
 @implementation SPPermissionManager
 
 - (void)checkAllPermissionsWithCompletion:(SPPermissionCheckCompletion)completion {
-    // Check microphone permission (async)
-    [self requestMicrophonePermissionWithCompletion:^(BOOL micGranted) {
+    [self checkPermissionsRequestingMicrophone:YES completion:completion];
+}
+
+- (void)checkPermissionsRequestingMicrophone:(BOOL)requestMicrophone
+                                  completion:(SPPermissionCheckCompletion)completion {
+    void (^finish)(BOOL) = ^(BOOL micGranted) {
         [self requestAccessibilityPermission];
         BOOL accessibility = [self isAccessibilityGranted];
         BOOL inputMonitoring = [self isInputMonitoringGranted];
         dispatch_async(dispatch_get_main_queue(), ^{
             completion(micGranted, accessibility, inputMonitoring);
         });
-    }];
+    };
+
+    if (requestMicrophone) {
+        [self requestMicrophonePermissionWithCompletion:finish];
+    } else {
+        finish([self isMicrophoneGranted]);
+    }
 }
 
 - (void)requestMicrophonePermissionWithCompletion:(void (^)(BOOL))completion {
