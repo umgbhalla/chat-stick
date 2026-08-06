@@ -70,11 +70,7 @@ void MacLinkTransport::poll(IPAddress localIp) {
     if (_localIp == IPAddress()) {
       const MacLinkProtocol::TeardownClaim teardown =
           beginTeardown(MacLinkProtocol::LinkTeardown::WiFi);
-      finishTeardownTerminal(teardown.terminal, "Wi-Fi address lost");
-      stopTcp();
-      if (teardown.started) {
-        finishTeardown();
-      }
+      handleTeardown(teardown, "Wi-Fi address lost");
       select(transportAvailable(MacLinkProtocol::Transport::Bluetooth)
                  ? MacLinkProtocol::Transport::Bluetooth
                  : MacLinkProtocol::Transport::None);
@@ -263,6 +259,10 @@ bool MacLinkTransport::sendStop() {
   }
 
   if (claim.transport == MacLinkProtocol::Transport::Bluetooth) {
+    if (!beginTerminalIo(claim.generation)) {
+      finishTerminal(claim.generation);
+      return false;
+    }
     const bool sent = sendFrameOn(
         claim.transport, claim.sessionId, claim.generation,
         MacLinkProtocol::FrameType::Stop, payload, sizeof(payload));
@@ -276,7 +276,9 @@ bool MacLinkTransport::sendStop() {
   if (claim.transport != MacLinkProtocol::Transport::WiFi ||
       !sessionSnapshot().tcpAuthenticated) {
     _lastError = "Mac Link did not finish";
-    closeTcpClient();
+    if (beginTerminalIo(claim.generation)) {
+      closeTcpClient();
+    }
     finishTerminal(claim.generation);
     markStateChanged();
     return false;
@@ -302,6 +304,10 @@ void MacLinkTransport::sendCancel(uint16_t reason) {
   }
   uint8_t payload[2];
   MacLinkProtocol::writeU16(payload, reason);
+  if (!beginTerminalIo(claim.generation)) {
+    finishTerminal(claim.generation);
+    return;
+  }
   if (claim.transport == MacLinkProtocol::Transport::WiFi && hadPending) {
     closeTcpClient();
   } else {
@@ -327,7 +333,9 @@ bool MacLinkTransport::sendText(const String &text) {
       transport, 0, 0, MacLinkProtocol::FrameType::TextUtf8,
       reinterpret_cast<const uint8_t *>(text.c_str()), text.length());
   if (!sent && transport == MacLinkProtocol::Transport::WiFi) {
-    closeTcpClient();
+    if (!sessionSnapshot().tearingDown) {
+      closeTcpClient();
+    }
   }
   return sent;
 }
@@ -336,11 +344,7 @@ void MacLinkTransport::onBleConnected() {
   const MacLinkProtocol::TeardownClaim teardown =
       beginTeardown(MacLinkProtocol::LinkTeardown::BleLink);
   _linkConnected = true;
-  finishTeardownTerminal(teardown.terminal, "Mac link reset");
-  stopTcp();
-  if (teardown.started) {
-    finishTeardown();
-  }
+  handleTeardown(teardown, "Mac link reset");
   _bootstrapDirty = true;
   markStateChanged();
 }
@@ -353,11 +357,7 @@ void MacLinkTransport::onBleSecurity(bool secured) {
   } else {
     const MacLinkProtocol::TeardownClaim teardown =
         beginTeardown(MacLinkProtocol::LinkTeardown::BleLink);
-    finishTeardownTerminal(teardown.terminal, "Bluetooth security lost");
-    stopTcp();
-    if (teardown.started) {
-      finishTeardown();
-    }
+    handleTeardown(teardown, "Bluetooth security lost");
   }
   _bootstrapDirty = secured;
   markStateChanged();
@@ -367,11 +367,7 @@ void MacLinkTransport::onBleDisconnected() {
   const MacLinkProtocol::TeardownClaim teardown =
       beginTeardown(MacLinkProtocol::LinkTeardown::BleLink);
   _linkConnected = false;
-  finishTeardownTerminal(teardown.terminal, "Mac disconnected");
-  stopTcp();
-  if (teardown.started) {
-    finishTeardown();
-  }
+  handleTeardown(teardown, "Mac disconnected");
   rotateToken();
   markStateChanged();
 }
@@ -423,16 +419,18 @@ void MacLinkTransport::pollTcp() {
     if (initialState.tcpAuthenticated) {
       const MacLinkProtocol::TeardownClaim teardown =
           beginTeardown(MacLinkProtocol::LinkTeardown::WiFi);
-      finishTeardownTerminal(teardown.terminal, "Wi-Fi link lost");
-      closeTcpClient();
-      if (teardown.started) {
-        finishTeardown();
-      }
+      handleTeardown(teardown, "Wi-Fi link lost");
       select(transportAvailable(MacLinkProtocol::Transport::Bluetooth)
                  ? MacLinkProtocol::Transport::Bluetooth
                  : MacLinkProtocol::Transport::None);
     }
-    closeTcpClient();
+    if (!sessionSnapshot().tearingDown) {
+      closeTcpClient();
+    }
+  }
+
+  if (sessionSnapshot().tearingDown) {
+    return;
   }
 
   if (!_tcpClient.connected() && _tcpServer.hasClient()) {
@@ -734,6 +732,10 @@ bool MacLinkTransport::drainPendingStop() {
     failIo(sessionGeneration, "Wi-Fi link lost");
     return false;
   }
+  if (!beginTerminalIo(sessionGeneration)) {
+    finishTerminal(sessionGeneration);
+    return false;
+  }
   const int sent = sendTcpBytes(bytes, remaining);
   if (sent > 0) {
     bool complete = false;
@@ -750,13 +752,20 @@ bool MacLinkTransport::drainPendingStop() {
     if (complete) {
       finishTerminal(sessionGeneration);
       markStateChanged();
+    } else {
+      endTerminalIo(sessionGeneration);
     }
     return true;
   }
   if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-    failIo(sessionGeneration, "Wi-Fi link lost");
+    _lastError = "Wi-Fi link lost";
+    closeTcpClient();
+    finishTerminal(sessionGeneration);
+    markStateChanged();
+    Log::client("MAC_LINK", "%s", "Wi-Fi link lost");
     return false;
   }
+  endTerminalIo(sessionGeneration);
   return true;
 }
 
@@ -803,7 +812,24 @@ bool MacLinkTransport::canFinishAudio(
 void MacLinkTransport::finishAudio(
     MacLinkProtocol::SessionGeneration generation) {
   portENTER_CRITICAL(&_sessionMux);
-  MacLinkProtocol::finishAudio(_session, generation);
+  const MacLinkProtocol::TeardownCompletion completion =
+      MacLinkProtocol::finishAudio(_session, generation);
+  portEXIT_CRITICAL(&_sessionMux);
+  finishDeferredTeardown(completion);
+}
+
+bool MacLinkTransport::beginTerminalIo(
+    MacLinkProtocol::SessionGeneration generation) {
+  portENTER_CRITICAL(&_sessionMux);
+  const bool started = MacLinkProtocol::beginTerminalIo(_session, generation);
+  portEXIT_CRITICAL(&_sessionMux);
+  return started;
+}
+
+void MacLinkTransport::endTerminalIo(
+    MacLinkProtocol::SessionGeneration generation) {
+  portENTER_CRITICAL(&_sessionMux);
+  MacLinkProtocol::endTerminalIo(_session, generation);
   portEXIT_CRITICAL(&_sessionMux);
 }
 
@@ -827,8 +853,10 @@ MacLinkTransport::claimTerminal(
 void MacLinkTransport::finishTerminal(
     MacLinkProtocol::SessionGeneration generation) {
   portENTER_CRITICAL(&_sessionMux);
-  MacLinkProtocol::finishTerminal(_session, generation);
+  const MacLinkProtocol::TeardownCompletion completion =
+      MacLinkProtocol::finishTerminal(_session, generation);
   portEXIT_CRITICAL(&_sessionMux);
+  finishDeferredTeardown(completion);
 }
 
 MacLinkProtocol::TeardownClaim
@@ -849,6 +877,41 @@ void MacLinkTransport::finishTeardown() {
   portEXIT_CRITICAL(&_sessionMux);
 }
 
+void MacLinkTransport::handleTeardown(
+    const MacLinkProtocol::TeardownClaim &teardown, const char *error) {
+  if (!teardown.started) {
+    return;
+  }
+  if (teardown.waitingForTerminal) {
+    _lastError = error;
+    MacLinkProtocol::TeardownCompletion completion;
+    portENTER_CRITICAL(&_sessionMux);
+    if (!_session.terminalIoInFlight) {
+      clearPendingLocked();
+      completion =
+          MacLinkProtocol::finishTerminal(_session, _session.generation);
+    }
+    portEXIT_CRITICAL(&_sessionMux);
+    markStateChanged();
+    Log::client("MAC_LINK", "%s", error);
+    finishDeferredTeardown(completion);
+    return;
+  }
+  finishTeardownTerminal(teardown.terminal, error);
+  stopTcp();
+  finishTeardown();
+}
+
+void MacLinkTransport::finishDeferredTeardown(
+    const MacLinkProtocol::TeardownCompletion &completion) {
+  if (!completion.ready) {
+    return;
+  }
+  stopTcp();
+  finishTeardown();
+  markStateChanged();
+}
+
 void MacLinkTransport::failSession(
     MacLinkProtocol::SessionGeneration generation, const char *error) {
   const MacLinkProtocol::TerminalClaim claim =
@@ -857,6 +920,10 @@ void MacLinkTransport::failSession(
     return;
   }
   _lastError = error;
+  if (!beginTerminalIo(claim.generation)) {
+    finishTerminal(claim.generation);
+    return;
+  }
   if (claim.transport == MacLinkProtocol::Transport::Bluetooth) {
     uint8_t payload[2];
     MacLinkProtocol::writeU16(payload, 2);
@@ -883,6 +950,12 @@ void MacLinkTransport::failIo(
     return;
   }
   if (!state.terminalPending) {
+    return;
+  }
+  if (state.terminalIoInFlight) {
+    _lastError = error;
+    markStateChanged();
+    Log::client("MAC_LINK", "%s", error);
     return;
   }
   _lastError = error;
@@ -955,12 +1028,7 @@ void MacLinkTransport::onSubscribe(BLECharacteristic *characteristic,
   } else {
     const MacLinkProtocol::TeardownClaim teardown =
         beginTeardown(MacLinkProtocol::LinkTeardown::BleLink);
-    finishTeardownTerminal(teardown.terminal,
-                           "Mac Link subscription lost");
-    stopTcp();
-    if (teardown.started) {
-      finishTeardown();
-    }
+    handleTeardown(teardown, "Mac Link subscription lost");
   }
   markStateChanged();
 }

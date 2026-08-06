@@ -65,7 +65,9 @@ struct SessionState {
   bool active = false;
   bool terminalPending = false;
   bool terminalIoComplete = false;
+  bool terminalIoInFlight = false;
   bool tearingDown = false;
+  bool teardownWaitingForTerminal = false;
   bool linkSecured = false;
   bool eventSubscribed = false;
   bool audioSubscribed = false;
@@ -77,6 +79,7 @@ struct SessionState {
   SessionGeneration nextGeneration = 1;
   uint32_t nextAudioSequence = 0;
   uint16_t audioInFlight = 0;
+  LinkTeardown deferredTeardown = LinkTeardown::WiFi;
 };
 
 struct SessionToken {
@@ -105,7 +108,13 @@ struct TerminalClaim {
 
 struct TeardownClaim {
   bool started = false;
+  bool waitingForTerminal = false;
   TerminalClaim terminal;
+};
+
+struct TeardownCompletion {
+  bool ready = false;
+  LinkTeardown teardown = LinkTeardown::WiFi;
 };
 
 void writeU16(uint8_t *output, uint16_t value);
@@ -133,10 +142,14 @@ bool canContinueSession(const SessionState &state,
                         SessionGeneration generation);
 bool canFinishAudio(const SessionState &state,
                     SessionGeneration generation);
-void finishAudio(SessionState &state, SessionGeneration generation);
+TeardownCompletion finishAudio(SessionState &state,
+                               SessionGeneration generation);
 TerminalClaim claimTerminal(SessionState &state,
                             SessionGeneration expectedGeneration);
-void finishTerminal(SessionState &state, SessionGeneration generation);
+bool beginTerminalIo(SessionState &state, SessionGeneration generation);
+void endTerminalIo(SessionState &state, SessionGeneration generation);
+TeardownCompletion finishTerminal(SessionState &state,
+                                  SessionGeneration generation);
 TeardownClaim beginTeardown(SessionState &state, LinkTeardown teardown);
 void finishTeardown(SessionState &state);
 

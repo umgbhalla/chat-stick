@@ -122,13 +122,52 @@ int main() {
   const TerminalClaim pendingStopClaim =
       claimTerminal(claimedState, pendingStop.generation);
   assert(pendingStopClaim.claimed);
+  assert(beginTerminalIo(claimedState, pendingStopClaim.generation));
   const TeardownClaim pendingStopTeardown =
       beginTeardown(claimedState, LinkTeardown::WiFi);
-  assert(pendingStopTeardown.terminal.claimed);
-  assert(pendingStopTeardown.terminal.generation == pendingStop.generation);
-  finishTerminal(claimedState, pendingStopTeardown.terminal.generation);
+  assert(pendingStopTeardown.started);
+  assert(pendingStopTeardown.waitingForTerminal);
+  assert(!pendingStopTeardown.terminal.claimed);
+  assert(claimedState.tearingDown);
+  assert(!beginSession(claimedState, 401).admitted);
+  const TeardownCompletion stopCompletion =
+      finishTerminal(claimedState, pendingStopClaim.generation);
+  assert(stopCompletion.ready);
+  assert(stopCompletion.teardown == LinkTeardown::WiFi);
+  assert(claimedState.tearingDown);
+  assert(!beginSession(claimedState, 401).admitted);
   finishTeardown(claimedState);
   assert(!claimedState.terminalPending);
+  assert(!ready(claimedState));
+  setBleSecurity(claimedState, true);
+  setSubscription(claimedState, Subscription::Events, true);
+  setTcpAuthenticated(claimedState, true);
+  assert(selectTransport(claimedState, Transport::WiFi));
+  const SessionToken restoredB = beginSession(claimedState, 401);
+  assert(restoredB.admitted);
+  const TerminalClaim restoredBEnd =
+      claimTerminal(claimedState, restoredB.generation);
+  finishTerminal(claimedState, restoredBEnd.generation);
+
+  // CANCEL has the same single-owner rule. Teardown waits, the original owner
+  // finishes once, and a duplicate finish cannot claim cleanup a second time.
+  setSubscription(claimedState, Subscription::Audio, true);
+  assert(selectTransport(claimedState, Transport::Bluetooth));
+  const SessionToken cancelA = beginSession(claimedState, 500);
+  const TerminalClaim cancelOwner =
+      claimTerminal(claimedState, cancelA.generation);
+  assert(beginTerminalIo(claimedState, cancelOwner.generation));
+  const TeardownClaim cancelTeardown =
+      beginTeardown(claimedState, LinkTeardown::BleLink);
+  assert(cancelTeardown.waitingForTerminal);
+  assert(!cancelTeardown.terminal.claimed);
+  assert(!claimTerminal(claimedState, cancelA.generation).claimed);
+  const TeardownCompletion cancelCompletion =
+      finishTerminal(claimedState, cancelOwner.generation);
+  assert(cancelCompletion.ready);
+  assert(cancelCompletion.teardown == LinkTeardown::BleLink);
+  assert(!finishTerminal(claimedState, cancelOwner.generation).ready);
+  finishTeardown(claimedState);
   std::array<uint8_t, kMaxWireFrameSize> wire{};
   const uint8_t text[] = {'h', 'i'};
   const size_t textSize =

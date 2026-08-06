@@ -6,15 +6,36 @@ namespace MacLinkProtocol {
 namespace {
 constexpr uint8_t kMagicAndVersion[] = {'M', 'L', 'N', 'K', kVersion};
 
-void settleTerminal(SessionState &state) {
+TeardownCompletion settleTerminal(SessionState &state) {
   if (!state.terminalPending || !state.terminalIoComplete ||
-      state.audioInFlight) {
-    return;
+      state.terminalIoInFlight || state.audioInFlight) {
+    return {};
   }
   state.terminalPending = false;
   state.terminalIoComplete = false;
+  state.terminalIoInFlight = false;
   state.transport = Transport::None;
   state.sessionId = 0;
+  if (state.teardownWaitingForTerminal) {
+    state.teardownWaitingForTerminal = false;
+    return {true, state.deferredTeardown};
+  }
+  return {};
+}
+
+void invalidateForTeardown(SessionState &state, LinkTeardown teardown) {
+  if (teardown == LinkTeardown::BleLink) {
+    state.linkSecured = false;
+    state.eventSubscribed = false;
+    state.audioSubscribed = false;
+    state.tcpAuthenticated = false;
+    state.selected = Transport::None;
+  } else {
+    state.tcpAuthenticated = false;
+    if (state.selected == Transport::WiFi) {
+      state.selected = Transport::None;
+    }
+  }
 }
 
 void encodeLogicalHeader(FrameType type, uint16_t flags, uint32_t sessionId,
@@ -198,12 +219,13 @@ bool canFinishAudio(const SessionState &state,
          (state.active || state.terminalPending);
 }
 
-void finishAudio(SessionState &state, SessionGeneration generation) {
+TeardownCompletion finishAudio(SessionState &state,
+                               SessionGeneration generation) {
   if (state.generation != generation || !state.audioInFlight) {
-    return;
+    return {};
   }
   state.audioInFlight--;
-  settleTerminal(state);
+  return settleTerminal(state);
 }
 
 TerminalClaim claimTerminal(SessionState &state,
@@ -216,47 +238,66 @@ TerminalClaim claimTerminal(SessionState &state,
   state.active = false;
   state.terminalPending = true;
   state.terminalIoComplete = false;
+  state.terminalIoInFlight = false;
   return claim;
 }
 
-void finishTerminal(SessionState &state, SessionGeneration generation) {
-  if (!state.terminalPending || state.generation != generation) {
-    return;
+bool beginTerminalIo(SessionState &state, SessionGeneration generation) {
+  if (!state.terminalPending || state.terminalIoComplete ||
+      state.terminalIoInFlight || state.tearingDown ||
+      state.generation != generation) {
+    return false;
   }
+  state.terminalIoInFlight = true;
+  return true;
+}
+
+void endTerminalIo(SessionState &state, SessionGeneration generation) {
+  if (state.terminalPending && state.generation == generation) {
+    state.terminalIoInFlight = false;
+  }
+}
+
+TeardownCompletion finishTerminal(SessionState &state,
+                                  SessionGeneration generation) {
+  if (!state.terminalPending || state.generation != generation) {
+    return {};
+  }
+  state.terminalIoInFlight = false;
   state.terminalIoComplete = true;
-  settleTerminal(state);
+  return settleTerminal(state);
 }
 
 TeardownClaim beginTeardown(SessionState &state, LinkTeardown teardown) {
   if (state.tearingDown) {
+    invalidateForTeardown(state, teardown);
+    if (state.teardownWaitingForTerminal &&
+        teardown == LinkTeardown::BleLink) {
+      state.deferredTeardown = LinkTeardown::BleLink;
+    }
     return {};
   }
   state.tearingDown = true;
-  if (teardown == LinkTeardown::BleLink) {
-    state.linkSecured = false;
-    state.eventSubscribed = false;
-    state.audioSubscribed = false;
-    state.tcpAuthenticated = false;
-    state.selected = Transport::None;
-  } else {
-    state.tcpAuthenticated = false;
-    if (state.selected == Transport::WiFi) {
-      state.selected = Transport::None;
-    }
-  }
+  invalidateForTeardown(state, teardown);
 
   TeardownClaim claim;
   claim.started = true;
   if (state.active && activeSessionMustFail(true, state.transport, teardown)) {
     claim.terminal = claimTerminal(state, state.generation);
   } else if (state.terminalPending) {
-    claim.terminal = {true, state.transport, state.sessionId, state.generation,
-                      state.nextAudioSequence};
+    state.teardownWaitingForTerminal = true;
+    state.deferredTeardown = teardown;
+    claim.waitingForTerminal = true;
   }
   return claim;
 }
 
-void finishTeardown(SessionState &state) { state.tearingDown = false; }
+void finishTeardown(SessionState &state) {
+  if (state.terminalPending || state.teardownWaitingForTerminal) {
+    return;
+  }
+  state.tearingDown = false;
+}
 
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,

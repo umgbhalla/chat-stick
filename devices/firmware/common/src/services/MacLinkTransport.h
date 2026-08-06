@@ -120,6 +120,8 @@ private:
   bool canContinue(MacLinkProtocol::SessionGeneration generation) const;
   bool canFinishAudio(MacLinkProtocol::SessionGeneration generation) const;
   void finishAudio(MacLinkProtocol::SessionGeneration generation);
+  bool beginTerminalIo(MacLinkProtocol::SessionGeneration generation);
+  void endTerminalIo(MacLinkProtocol::SessionGeneration generation);
   MacLinkProtocol::TerminalClaim
   claimTerminal(MacLinkProtocol::SessionGeneration expectedGeneration,
                 bool clearPending, bool *hadPending = nullptr);
@@ -127,6 +129,10 @@ private:
   MacLinkProtocol::TeardownClaim
   beginTeardown(MacLinkProtocol::LinkTeardown teardown);
   void finishTeardown();
+  void handleTeardown(const MacLinkProtocol::TeardownClaim &teardown,
+                      const char *error);
+  void finishDeferredTeardown(
+      const MacLinkProtocol::TeardownCompletion &completion);
   void failSession(MacLinkProtocol::SessionGeneration generation,
                    const char *error);
   void failIo(MacLinkProtocol::SessionGeneration generation,
