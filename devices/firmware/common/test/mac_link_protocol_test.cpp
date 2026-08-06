@@ -236,6 +236,61 @@ void ownerModelChecks() {
   assert(admitStart(capture, owner.view(), 84));
 }
 
+void captureServiceBudgetChecks() {
+  const uint8_t pcm[kAudioChunkBytes] = {};
+  constexpr size_t bleValueSize = kMaxGattAttributeSize;
+  assert(captureServiceActionBudget(Transport::WiFi, 2, true,
+                                    bleValueSize) == 3);
+  assert(captureServiceActionBudget(Transport::WiFi, 1, false,
+                                    bleValueSize) == 1);
+  assert(captureServiceActionBudget(Transport::Bluetooth, 2, true,
+                                    bleValueSize) == 15);
+  assert(captureServiceActionBudget(Transport::Bluetooth, 1, false,
+                                    bleValueSize) == 7);
+
+  for (const Transport transport : {Transport::WiFi,
+                                    Transport::Bluetooth}) {
+    CallbackInbox callbacks{};
+    CaptureInbox capture{};
+    OwnerState owner{};
+    if (transport == Transport::WiFi) {
+      makeWiFiReady(callbacks, owner, capture);
+    } else {
+      makeBleReady(callbacks, owner, capture);
+    }
+    assert(admitStart(capture, owner.view(), 90));
+    assert(admitAudio(capture, pcm, sizeof(pcm)));
+    assert(admitAudio(capture, pcm, sizeof(pcm)));
+    size_t actions = captureServiceActionBudget(
+        transport, capture.audioCount, capture.startPending, bleValueSize);
+    while (actions-- > 0 &&
+           (capture.startPending || owner.hasActiveWork(capture) ||
+            owner.hasPendingAction())) {
+      const OwnerAction action = next(owner, capture, bleValueSize);
+      assert(action.target != IoTarget::None);
+      finish(owner, capture, action);
+    }
+    assert(capture.audioCount == 0);
+    assert(!owner.hasPendingAction());
+    assert(admitAudio(capture, pcm, sizeof(pcm)));
+
+    for (int chunk = 0; chunk < 8; ++chunk) {
+      actions = captureServiceActionBudget(transport, capture.audioCount,
+                                           false, bleValueSize);
+      while (actions-- > 0 &&
+             (capture.startPending || owner.hasActiveWork(capture) ||
+              owner.hasPendingAction())) {
+        const OwnerAction action = next(owner, capture, bleValueSize);
+        assert(action.target != IoTarget::None);
+        finish(owner, capture, action);
+      }
+      assert(capture.audioCount == 0);
+      assert(!owner.hasPendingAction());
+      assert(admitAudio(capture, pcm, sizeof(pcm)));
+    }
+  }
+}
+
 void bootstrapStateChecks() {
   CallbackInbox callbacks{};
   BootstrapState bootstrap{};
@@ -334,6 +389,7 @@ int main() {
   assert(bleNotificationValueSize(23) == 20);
   assert(bleNotificationValueSize(3) == 0);
   ownerModelChecks();
+  captureServiceBudgetChecks();
   bootstrapStateChecks();
   eventNotifyStatusIsolationChecks();
   std::array<uint8_t, kMaxWireFrameSize> wire{};

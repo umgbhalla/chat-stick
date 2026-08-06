@@ -132,6 +132,42 @@ bool MacLinkTransport::sessionActive() const {
   return ownerView().sessionActive;
 }
 
+bool MacLinkTransport::captureIdle() const {
+  bool idle = false;
+  portENTER_CRITICAL(&_inboxMux);
+  idle = !_capture.startPending && _capture.audioCount == 0 &&
+         _capture.terminal == MacLinkProtocol::TerminalIntent::None &&
+         !_owner.hasPendingAction();
+  portEXIT_CRITICAL(&_inboxMux);
+  return idle;
+}
+
+bool MacLinkTransport::serviceCapture(IPAddress localIp,
+                                      uint32_t maxMillis) {
+  MacLinkProtocol::Transport transport = MacLinkProtocol::Transport::None;
+  size_t audioCount = 0;
+  bool includeStart = false;
+  portENTER_CRITICAL(&_inboxMux);
+  const MacLinkProtocol::OwnerView state = _owner.view();
+  transport = state.sessionActive ? state.activeTransport : state.selected;
+  audioCount = _capture.audioCount;
+  includeStart = _capture.startPending || _owner.hasPendingAction();
+  portEXIT_CRITICAL(&_inboxMux);
+
+  size_t polls = MacLinkProtocol::captureServiceActionBudget(
+      transport, audioCount, includeStart, currentBleValueSize());
+  polls = max(polls, static_cast<size_t>(16));
+  const uint32_t startedAt = millis();
+  for (size_t i = 0; i < polls && millis() - startedAt < maxMillis; ++i) {
+    if (captureIdle()) {
+      break;
+    }
+    poll(localIp);
+    delay(1);
+  }
+  return captureIdle() && ownerView().sessionActive;
+}
+
 const char *MacLinkTransport::transportName() const {
   const MacLinkProtocol::OwnerView state = ownerView();
   const MacLinkProtocol::Transport transport =
@@ -153,6 +189,9 @@ bool MacLinkTransport::sendStart(uint32_t sessionId) {
   const bool admitted = MacLinkProtocol::admitStart(
       _capture, _owner.view(), sessionId);
   portEXIT_CRITICAL(&_inboxMux);
+  if (admitted) {
+    _lastError = "";
+  }
   return admitted;
 }
 
@@ -388,15 +427,7 @@ int MacLinkTransport::sendTcpBytes(const uint8_t *bytes, size_t size) {
 }
 
 bool MacLinkTransport::performOwnerAction() {
-  size_t mtu = BLEDevice::getMTU();
-  if (_server && _server->getConnectedCount()) {
-    const uint16_t peerMtu = _server->getPeerMTU(_server->getConnId());
-    if (peerMtu) {
-      mtu = min(mtu, static_cast<size_t>(peerMtu));
-    }
-  }
-  const size_t bleValueSize =
-      MacLinkProtocol::bleNotificationValueSize(mtu);
+  const size_t bleValueSize = currentBleValueSize();
 
   MacLinkProtocol::OwnerAction action;
   MacLinkProtocol::OwnerFailure failure =
@@ -482,6 +513,17 @@ bool MacLinkTransport::performOwnerAction() {
   }
   applyOwnerSideEffects();
   return true;
+}
+
+size_t MacLinkTransport::currentBleValueSize() const {
+  size_t mtu = BLEDevice::getMTU();
+  if (_server && _server->getConnectedCount()) {
+    const uint16_t peerMtu = _server->getPeerMTU(_server->getConnId());
+    if (peerMtu) {
+      mtu = min(mtu, static_cast<size_t>(peerMtu));
+    }
+  }
+  return MacLinkProtocol::bleNotificationValueSize(mtu);
 }
 
 MacLinkProtocol::OwnerView MacLinkTransport::ownerView() const {

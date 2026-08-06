@@ -46,6 +46,27 @@ size_t bleNotificationValueSize(size_t attMtu) {
                                              : kMaxGattAttributeSize;
 }
 
+size_t captureServiceActionBudget(Transport transport, size_t audioFrameCount,
+                                  bool includeStart,
+                                  size_t bleValueSize) {
+  if (transport == Transport::WiFi) {
+    return audioFrameCount + (includeStart ? 1 : 0);
+  }
+  if (transport != Transport::Bluetooth ||
+      bleValueSize <= kBleFragmentHeaderSize) {
+    return 0;
+  }
+  const size_t payload = bleValueSize - kBleFragmentHeaderSize;
+  const auto fragments = [payload](size_t logicalSize) {
+    return (logicalSize + payload - 1) / payload;
+  };
+  const size_t startActions =
+      includeStart ? fragments(kLogicalHeaderSize + 6) : 0;
+  const size_t audioActions =
+      fragments(kLogicalHeaderSize + 4 + kAudioChunkBytes);
+  return startActions + audioFrameCount * audioActions;
+}
+
 namespace {
 uint32_t nextEpoch(CallbackInbox &inbox) {
   if (++inbox.epoch == 0) {

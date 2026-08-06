@@ -28,6 +28,8 @@ public:
   bool ready() const;
   bool linkConnected() const;
   bool sessionActive() const;
+  bool captureIdle() const;
+  bool serviceCapture(IPAddress localIp, uint32_t maxMillis);
   const char *transportName() const;
   const char *lastError() const { return _lastError; }
   uint32_t stateVersion() const;
@@ -76,6 +78,7 @@ private:
   void closeTcpClient();
   int sendTcpBytes(const uint8_t *bytes, size_t size);
   bool performOwnerAction();
+  size_t currentBleValueSize() const;
   MacLinkProtocol::OwnerView ownerView() const;
   uint32_t ownerVersion() const;
   bool applyInboxes();

@@ -24,3 +24,13 @@ constexpr InputRoute selectInputRoute(InputMode mode, bool liveReady,
   }
   return InputRoute::LiveSession;
 }
+
+constexpr bool shouldDeliverTranscriptToKeyboard(InputMode turnMode) {
+  return turnMode == InputMode::BleKeyboard;
+}
+
+constexpr bool shouldAbortRecording(InputRoute route, bool sendAdmitted,
+                                    bool transportDrained) {
+  return route == InputRoute::MacLink &&
+         (!sendAdmitted || !transportDrained);
+}

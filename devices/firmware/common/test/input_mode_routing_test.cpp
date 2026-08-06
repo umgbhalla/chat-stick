@@ -22,4 +22,15 @@ int main() {
          InputRoute::MacLink);
   assert(selectInputRoute(InputMode::MacLink, true, true, false) ==
          InputRoute::Reject);
+
+  InputMode persistedMode = InputMode::BleKeyboard;
+  const InputMode turnMode = persistedMode;
+  persistedMode = InputMode::Chat;
+  assert(shouldDeliverTranscriptToKeyboard(turnMode));
+  assert(!shouldDeliverTranscriptToKeyboard(persistedMode));
+
+  assert(shouldAbortRecording(InputRoute::MacLink, false, true));
+  assert(shouldAbortRecording(InputRoute::MacLink, true, false));
+  assert(!shouldAbortRecording(InputRoute::MacLink, true, true));
+  assert(!shouldAbortRecording(InputRoute::LiveSession, false, false));
 }

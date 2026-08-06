@@ -277,6 +277,9 @@ void writeU32(uint8_t *output, uint32_t value);
 uint16_t readU16(const uint8_t *input);
 uint32_t readU32(const uint8_t *input);
 size_t bleNotificationValueSize(size_t attMtu);
+size_t captureServiceActionBudget(Transport transport, size_t audioFrameCount,
+                                  bool includeStart,
+                                  size_t bleValueSize);
 
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,

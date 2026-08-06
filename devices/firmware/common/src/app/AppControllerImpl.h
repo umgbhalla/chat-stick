@@ -161,6 +161,8 @@ void AppController::setup() {
   };
   callbacks.onConversationReset = [this]() {
     _audio.stopPlayback();
+    _dictationOnlyTurn = false;
+    _turnInputMode = InputMode::Chat;
     setToolTextImmediate("");
     if (_imagePresent) {
       _display.clearImage();
@@ -212,19 +214,17 @@ void AppController::setup() {
   callbacks.onTranscript = [this, applyPendingTurnReset](
                                const String &source, const String &text) {
     const bool keyboardTranscript =
-        source == "dictation" ||
-        (source == "user" && _dictationOnlyTurn);
+        shouldDeliverTranscriptToKeyboard(_turnInputMode) &&
+        (source == "dictation" || source == "user");
     if (keyboardTranscript) {
-      if (_inputMode == InputMode::BleKeyboard) {
-        _lastDictationText = text;
-        _showLastDictation = !text.isEmpty();
-        resetBodyPage();
-        _bleKeyboard.queueText(text);
-        _screenDirty = true;
-      }
+      _lastDictationText = text;
+      _showLastDictation = !text.isEmpty();
+      resetBodyPage();
+      _bleKeyboard.queueText(text);
+      _screenDirty = true;
       return;
     }
-    if (source == "user") {
+    if (source == "user" || source == "dictation") {
       return;
     }
     if (source != "model") {
@@ -245,6 +245,7 @@ void AppController::setup() {
       return;
     }
     _dictationOnlyTurn = false;
+    _turnInputMode = InputMode::Chat;
     const ErrorCategory mapped = category == "gemini_unavailable"
                                      ? ErrorCategory::GeminiUnavailable
                                      : ErrorCategory::ServerRefused;
@@ -252,6 +253,7 @@ void AppController::setup() {
   };
   callbacks.onIgnoredAudio = [this](const String &reason) {
     _dictationOnlyTurn = false;
+    _turnInputMode = InputMode::Chat;
     Log::client("Recording",
                 "ignored by server reason=%s chunks=%d failed=%d bytes=%u "
                 "capture_failures=%d",
@@ -1762,10 +1764,12 @@ void AppController::startRecording() {
   _powerManager.registerActivity();
   _audio.stopPlayback();
   clearDebugText();
+  _turnInputMode = _inputMode;
   if (!_audio.startRecording()) {
     Log::client("Recording", "audio start failed");
     setDebugText("DBG mic start failed");
     _recordingRoute = InputRoute::Reject;
+    _turnInputMode = InputMode::Chat;
     setAppState(AppState::Ready, "Ready");
     return;
   }
@@ -1804,6 +1808,7 @@ void AppController::stopRecording() {
     }
     _recordingCommitted = false;
     _recordingRoute = InputRoute::Reject;
+    _turnInputMode = InputMode::Chat;
     _preCommitAudioChunkCount = 0;
     _turn.clearPendingReset();
     _turn.clearResponse();
@@ -1815,6 +1820,8 @@ void AppController::stopRecording() {
     setDebugText("DBG stop send fail");
     _turn.clearPendingReset();
     _recordingRoute = InputRoute::Reject;
+    _dictationOnlyTurn = false;
+    _turnInputMode = InputMode::Chat;
     setAppState(AppState::Ready, "Ready");
     return;
   }
@@ -1831,7 +1838,7 @@ bool AppController::commitRecording() {
     return true;
   }
 
-  const bool dictationOnly = _inputMode == InputMode::BleKeyboard;
+  const bool dictationOnly = _turnInputMode == InputMode::BleKeyboard;
   const bool started =
       _recordingRoute == InputRoute::MacLink
           ? _bleKeyboard.macLink().sendStart(max(1UL, millis()))
@@ -1840,6 +1847,10 @@ bool AppController::commitRecording() {
   if (!started) {
     Log::client("Recording", "start send failed");
     setDebugText("DBG start send fail");
+    if (_recordingRoute == InputRoute::MacLink) {
+      failMacLinkRecording("Mac Link unavailable");
+      return false;
+    }
     _recordingCommitted = false;
     _recordingRoute = InputRoute::Reject;
     _preCommitAudioChunkCount = 0;
@@ -1851,8 +1862,11 @@ bool AppController::commitRecording() {
   _recordingCommitted = true;
   _dictationOnlyTurn = dictationOnly;
   for (int i = 0; i < _preCommitAudioChunkCount; i++) {
-    sendAudioChunk(_preCommitAudio + i * kCaptureChunkSamples,
-                   kCaptureChunkSamples * sizeof(int16_t));
+    if (!sendAudioChunk(_preCommitAudio + i * kCaptureChunkSamples,
+                        kCaptureChunkSamples * sizeof(int16_t)) &&
+        _recordingRoute != InputRoute::LiveSession) {
+      return false;
+    }
   }
   _preCommitAudioChunkCount = 0;
   return true;
@@ -1866,6 +1880,7 @@ void AppController::discardRecording(const String &reason) {
   _recordingCommitted = false;
   _recordingRoute = InputRoute::Reject;
   _dictationOnlyTurn = false;
+  _turnInputMode = InputMode::Chat;
   _preCommitAudioChunkCount = 0;
   setAppState(AppState::Ready, "Ready");
 }
@@ -1881,6 +1896,19 @@ void AppController::cancelActiveRecording(const String &reason) {
     }
   }
   discardRecording(reason);
+}
+
+void AppController::failMacLinkRecording(const String &reason) {
+  _audio.stopRecording();
+  _bleKeyboard.macLink().sendCancel();
+  _turn.clearPendingReset();
+  _turn.clearResponse();
+  _recordingCommitted = false;
+  _recordingRoute = InputRoute::Reject;
+  _turnInputMode = InputMode::Chat;
+  _dictationOnlyTurn = false;
+  _preCommitAudioChunkCount = 0;
+  setAppState(AppState::Ready, reason);
 }
 
 void AppController::bufferPreCommitAudio(const int16_t *data) {
@@ -1901,13 +1929,27 @@ void AppController::bufferPreCommitAudio(const int16_t *data) {
 }
 
 bool AppController::sendAudioChunk(const int16_t *data, size_t bytes) {
-  const bool sent =
-      _recordingRoute == InputRoute::MacLink
-          ? _bleKeyboard.macLink().sendAudio(
-                reinterpret_cast<const uint8_t *>(data), bytes)
-          : _recordingRoute == InputRoute::LiveSession &&
-                _live.sendAudio(data, bytes);
+  const InputRoute route = _recordingRoute;
+  const bool sent = route == InputRoute::MacLink
+                        ? _bleKeyboard.macLink().sendAudio(
+                              reinterpret_cast<const uint8_t *>(data), bytes)
+                        : route == InputRoute::LiveSession &&
+                              _live.sendAudio(data, bytes);
+  const bool drained =
+      route != InputRoute::MacLink ||
+      (sent && _bleKeyboard.macLink().serviceCapture(
+                   WiFi.localIP(), kMacLinkServiceBudgetMs));
   _powerManager.registerActivity();
+  if (shouldAbortRecording(route, sent, drained)) {
+    const int failed = _turn.noteAudioSendFailed();
+    Log::client("Recording", "Mac Link drain failed count=%d idle=%d",
+                failed, _bleKeyboard.macLink().captureIdle());
+    setDebugText("DBG Mac Link too slow");
+    const char *linkError = _bleKeyboard.macLink().lastError();
+    failMacLinkRecording(linkError && linkError[0] ? String(linkError)
+                                                   : String("Mac Link too slow"));
+    return false;
+  }
   if (!sent) {
     const int failed = _turn.noteAudioSendFailed();
     Log::client("Recording", "audio chunk send failed count=%d ws=%d",
@@ -1972,7 +2014,9 @@ void AppController::processRecording() {
     return;
   }
 
-  sendAudioChunk(_audio.captureData(), _audio.captureBytes());
+  if (!sendAudioChunk(_audio.captureData(), _audio.captureBytes())) {
+    return;
+  }
 }
 
 void AppController::processPlayback() {
@@ -2295,6 +2339,9 @@ String AppController::buildBodyText() const {
 
   case AppState::Ready:
     if (_inputMode == InputMode::MacLink) {
+      if (_statusText != "Ready") {
+        return _statusText;
+      }
       return _bleKeyboard.macLink().ready()
                  ? "Mac Link ready. Hold the talk button and speak."
                  : "Open Chat Stick Koe on your Mac, then connect Mac Link.";

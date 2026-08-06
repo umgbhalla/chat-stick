@@ -90,6 +90,9 @@ private:
   /// Rate limit for repeated capture-failure logs.
   static constexpr unsigned long kCaptureFailureLogIntervalMs = 1000;
 
+  /// Maximum time spent draining Mac Link before the next microphone read.
+  static constexpr uint32_t kMacLinkServiceBudgetMs = 30;
+
   /// Refresh cadence for the on-screen wait indicator.
   static constexpr unsigned long kWaitingIndicatorRefreshMs = 500;
 
@@ -172,6 +175,9 @@ private:
 
   /// Persisted destination selected for the next push-to-talk session.
   InputMode _inputMode = InputMode::Chat;
+
+  /// Input mode fixed for transcript delivery until the turn completes.
+  InputMode _turnInputMode = InputMode::Chat;
 
   /// Destination fixed when capture starts so a turn cannot switch routes.
   InputRoute _recordingRoute = InputRoute::Reject;
@@ -502,6 +508,9 @@ private:
 
   /// Cancel the active recording on the route selected when capture started.
   void cancelActiveRecording(const String &reason);
+
+  /// Stop capture immediately after Mac Link admission or drain failure.
+  void failMacLinkRecording(const String &reason);
 
   /// Store one captured chunk before the recording has committed.
   void bufferPreCommitAudio(const int16_t *data);
