@@ -29,7 +29,8 @@ public:
   bool linkConnected() const;
   bool sessionActive() const;
   bool captureIdle() const;
-  bool serviceCapture(IPAddress localIp, uint32_t maxMillis);
+  MacLinkProtocol::CaptureServiceResult serviceCapture(IPAddress localIp,
+                                                       uint32_t maxMillis);
   const char *transportName() const;
   const char *lastError() const { return _lastError; }
   uint32_t stateVersion() const;

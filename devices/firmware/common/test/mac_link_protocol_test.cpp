@@ -289,6 +289,85 @@ void captureServiceBudgetChecks() {
       assert(admitAudio(capture, pcm, sizeof(pcm)));
     }
   }
+
+  // ATT MTU 185 yields a 182-byte characteristic value. START plus two PCM
+  // frames requires 39 notifications, so a 30-action service slice is
+  // legitimately Pending rather than failed.
+  constexpr size_t mtu185ValueSize = 182;
+  assert(captureServiceActionBudget(Transport::Bluetooth, 2, true,
+                                    mtu185ValueSize) == 39);
+  CallbackInbox callbacks{};
+  CaptureInbox capture{};
+  OwnerState owner{};
+  makeBleReady(callbacks, owner, capture);
+  assert(admitStart(capture, owner.view(), 91));
+  assert(admitAudio(capture, pcm, sizeof(pcm)));
+  assert(admitAudio(capture, pcm, sizeof(pcm)));
+  const Transport initialTransport = owner.view().selected;
+  for (size_t actionIndex = 0; actionIndex < 30; ++actionIndex) {
+    const OwnerAction action = next(owner, capture, mtu185ValueSize);
+    assert(action.target != IoTarget::None);
+    finish(owner, capture, action);
+  }
+  assert(classifyCaptureService(owner.view(), initialTransport,
+                                false, false) ==
+         CaptureServiceResult::Pending);
+  assert(capture.audioCount == 1);
+
+  // The next 100 ms frame still enters the two-slot queue. Another bounded
+  // slice catches up, and repeated cadence remains bounded without aborting.
+  assert(admitAudio(capture, pcm, sizeof(pcm)));
+  assert(capture.audioCount == kMaxPendingAudioFrames);
+  for (size_t actionIndex = 0; actionIndex < 30; ++actionIndex) {
+    if (!owner.hasActiveWork(capture) && !owner.hasPendingAction()) {
+      break;
+    }
+    const OwnerAction action = next(owner, capture, mtu185ValueSize);
+    assert(action.target != IoTarget::None);
+    finish(owner, capture, action);
+  }
+  assert(classifyCaptureService(owner.view(), initialTransport,
+                                capture.audioCount == 0 &&
+                                    !owner.hasPendingAction(),
+                                false) != CaptureServiceResult::Failed);
+  for (int chunk = 0; chunk < 8; ++chunk) {
+    assert(admitAudio(capture, pcm, sizeof(pcm)));
+    for (size_t actionIndex = 0; actionIndex < 30; ++actionIndex) {
+      if (!owner.hasActiveWork(capture) && !owner.hasPendingAction()) {
+        break;
+      }
+      const OwnerAction action = next(owner, capture, mtu185ValueSize);
+      assert(action.target != IoTarget::None);
+      finish(owner, capture, action);
+    }
+    assert(capture.audioCount <= kMaxPendingAudioFrames);
+    assert(classifyCaptureService(owner.view(), initialTransport,
+                                  capture.audioCount == 0 &&
+                                      !owner.hasPendingAction(),
+                                  false) != CaptureServiceResult::Failed);
+  }
+
+  // A real third-slot admission failure remains fatal, as does owner/session
+  // loss; neither is confused with a healthy deadline yield.
+  assert(admitAudio(capture, pcm, sizeof(pcm)));
+  assert(admitAudio(capture, pcm, sizeof(pcm)));
+  assert(!admitAudio(capture, pcm, sizeof(pcm)));
+  assert(classifyCaptureService(owner.view(), initialTransport,
+                                false, true) ==
+         CaptureServiceResult::Failed);
+
+  OwnerView lostSelection = owner.view();
+  lostSelection.sessionActive = false;
+  lostSelection.activeTransport = Transport::None;
+  lostSelection.selected = Transport::None;
+  assert(classifyCaptureService(lostSelection, initialTransport,
+                                false, false) ==
+         CaptureServiceResult::Failed);
+  OwnerView closedSession = lostSelection;
+  closedSession.ready = false;
+  assert(classifyCaptureService(closedSession, initialTransport,
+                                true, false) ==
+         CaptureServiceResult::Failed);
 }
 
 void bootstrapStateChecks() {

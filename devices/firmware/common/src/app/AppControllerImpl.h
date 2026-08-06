@@ -136,15 +136,21 @@ void AppController::setup() {
   };
   callbacks.onTurnComplete = [this]() {
     if (_dictationOnlyTurn) {
-      _dictationOnlyTurn = false;
+      const InputTurnTerminal terminal = consumeInputTurn(
+          _turnInputMode, _turnInputModePinned, _dictationOnlyTurn);
       _turn.clearResponse();
       _turn.clearPendingReset();
-      setAppState(AppState::Ready, "Ready");
+      if (terminal.keyboard) {
+        setAppState(AppState::Ready, "Ready");
+      }
       return;
     }
     // Ignore turnComplete signals that arrive before any audio for the current
     // turn — they're stale from a prior turn that the user interrupted.
-    _turn.noteTurnComplete();
+    if (_turn.noteTurnComplete()) {
+      consumeInputTurn(_turnInputMode, _turnInputModePinned,
+                       _dictationOnlyTurn);
+    }
   };
   callbacks.onDropAudio = [this]() {
     // Gemini detected a user interrupt mid-response. Flush any queued tail of
@@ -161,8 +167,8 @@ void AppController::setup() {
   };
   callbacks.onConversationReset = [this]() {
     _audio.stopPlayback();
-    _dictationOnlyTurn = false;
-    _turnInputMode = InputMode::Chat;
+    clearInputTurn(_turnInputMode, _turnInputModePinned,
+                   _dictationOnlyTurn);
     setToolTextImmediate("");
     if (_imagePresent) {
       _display.clearImage();
@@ -241,19 +247,19 @@ void AppController::setup() {
     serviceUi();
   };
   callbacks.onError = [this](const String &category, const String &error) {
-    if (_inputMode == InputMode::MacLink) {
+    const InputTurnTerminal terminal = consumeInputTurn(
+        _turnInputMode, _turnInputModePinned, _dictationOnlyTurn);
+    if (!shouldDisplayLiveError(terminal, _inputMode)) {
       return;
     }
-    _dictationOnlyTurn = false;
-    _turnInputMode = InputMode::Chat;
     const ErrorCategory mapped = category == "gemini_unavailable"
                                      ? ErrorCategory::GeminiUnavailable
                                      : ErrorCategory::ServerRefused;
     setErrorState(mapped, "Server error", error);
   };
   callbacks.onIgnoredAudio = [this](const String &reason) {
-    _dictationOnlyTurn = false;
-    _turnInputMode = InputMode::Chat;
+    consumeInputTurn(_turnInputMode, _turnInputModePinned,
+                     _dictationOnlyTurn);
     Log::client("Recording",
                 "ignored by server reason=%s chunks=%d failed=%d bytes=%u "
                 "capture_failures=%d",
@@ -1764,18 +1770,19 @@ void AppController::startRecording() {
   _powerManager.registerActivity();
   _audio.stopPlayback();
   clearDebugText();
-  _turnInputMode = _inputMode;
+  pinInputTurn(_inputMode, _turnInputMode, _turnInputModePinned,
+               _dictationOnlyTurn);
   if (!_audio.startRecording()) {
     Log::client("Recording", "audio start failed");
     setDebugText("DBG mic start failed");
     _recordingRoute = InputRoute::Reject;
-    _turnInputMode = InputMode::Chat;
+    clearInputTurn(_turnInputMode, _turnInputModePinned,
+                   _dictationOnlyTurn);
     setAppState(AppState::Ready, "Ready");
     return;
   }
   _turn.beginRecording(millis());
   _recordingCommitted = false;
-  _dictationOnlyTurn = false;
   _preCommitAudioChunkCount = 0;
   setAppState(AppState::Recording, "Listening...");
   renderIfNeeded();
@@ -1808,7 +1815,8 @@ void AppController::stopRecording() {
     }
     _recordingCommitted = false;
     _recordingRoute = InputRoute::Reject;
-    _turnInputMode = InputMode::Chat;
+    clearInputTurn(_turnInputMode, _turnInputModePinned,
+                   _dictationOnlyTurn);
     _preCommitAudioChunkCount = 0;
     _turn.clearPendingReset();
     _turn.clearResponse();
@@ -1820,8 +1828,8 @@ void AppController::stopRecording() {
     setDebugText("DBG stop send fail");
     _turn.clearPendingReset();
     _recordingRoute = InputRoute::Reject;
-    _dictationOnlyTurn = false;
-    _turnInputMode = InputMode::Chat;
+    clearInputTurn(_turnInputMode, _turnInputModePinned,
+                   _dictationOnlyTurn);
     setAppState(AppState::Ready, "Ready");
     return;
   }
@@ -1838,7 +1846,8 @@ bool AppController::commitRecording() {
     return true;
   }
 
-  const bool dictationOnly = _turnInputMode == InputMode::BleKeyboard;
+  const bool dictationOnly = commitInputTurn(
+      _turnInputMode, _turnInputModePinned, _dictationOnlyTurn);
   const bool started =
       _recordingRoute == InputRoute::MacLink
           ? _bleKeyboard.macLink().sendStart(max(1UL, millis()))
@@ -1855,12 +1864,13 @@ bool AppController::commitRecording() {
     _recordingRoute = InputRoute::Reject;
     _preCommitAudioChunkCount = 0;
     _audio.stopRecording();
+    clearInputTurn(_turnInputMode, _turnInputModePinned,
+                   _dictationOnlyTurn);
     setAppState(AppState::Ready, "Ready");
     return false;
   }
 
   _recordingCommitted = true;
-  _dictationOnlyTurn = dictationOnly;
   for (int i = 0; i < _preCommitAudioChunkCount; i++) {
     if (!sendAudioChunk(_preCommitAudio + i * kCaptureChunkSamples,
                         kCaptureChunkSamples * sizeof(int16_t)) &&
@@ -1879,8 +1889,8 @@ void AppController::discardRecording(const String &reason) {
   _turn.clearResponse();
   _recordingCommitted = false;
   _recordingRoute = InputRoute::Reject;
-  _dictationOnlyTurn = false;
-  _turnInputMode = InputMode::Chat;
+  clearInputTurn(_turnInputMode, _turnInputModePinned,
+                 _dictationOnlyTurn);
   _preCommitAudioChunkCount = 0;
   setAppState(AppState::Ready, "Ready");
 }
@@ -1905,8 +1915,8 @@ void AppController::failMacLinkRecording(const String &reason) {
   _turn.clearResponse();
   _recordingCommitted = false;
   _recordingRoute = InputRoute::Reject;
-  _turnInputMode = InputMode::Chat;
-  _dictationOnlyTurn = false;
+  clearInputTurn(_turnInputMode, _turnInputModePinned,
+                 _dictationOnlyTurn);
   _preCommitAudioChunkCount = 0;
   setAppState(AppState::Ready, reason);
 }
@@ -1935,12 +1945,15 @@ bool AppController::sendAudioChunk(const int16_t *data, size_t bytes) {
                               reinterpret_cast<const uint8_t *>(data), bytes)
                         : route == InputRoute::LiveSession &&
                               _live.sendAudio(data, bytes);
-  const bool drained =
-      route != InputRoute::MacLink ||
-      (sent && _bleKeyboard.macLink().serviceCapture(
-                   WiFi.localIP(), kMacLinkServiceBudgetMs));
+  const MacLinkProtocol::CaptureServiceResult captureService =
+      route == InputRoute::MacLink && sent
+          ? _bleKeyboard.macLink().serviceCapture(
+                WiFi.localIP(), kMacLinkServiceBudgetMs)
+          : MacLinkProtocol::CaptureServiceResult::Idle;
   _powerManager.registerActivity();
-  if (shouldAbortRecording(route, sent, drained)) {
+  if (shouldAbortRecording(
+          route, sent,
+          captureService == MacLinkProtocol::CaptureServiceResult::Failed)) {
     const int failed = _turn.noteAudioSendFailed();
     Log::client("Recording", "Mac Link drain failed count=%d idle=%d",
                 failed, _bleKeyboard.macLink().captureIdle());
@@ -2061,6 +2074,8 @@ void AppController::processThinkingTimeout() {
                 _audio.bufferedPlaybackBytes());
     _turn.clearResponse();
     _audio.stopPlayback();
+    consumeInputTurn(_turnInputMode, _turnInputModePinned,
+                     _dictationOnlyTurn);
     setDebugText("DBG response timeout");
     setAppState(AppState::Ready, "Ready");
   }

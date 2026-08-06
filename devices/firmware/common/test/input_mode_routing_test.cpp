@@ -29,8 +29,49 @@ int main() {
   assert(shouldDeliverTranscriptToKeyboard(turnMode));
   assert(!shouldDeliverTranscriptToKeyboard(persistedMode));
 
-  assert(shouldAbortRecording(InputRoute::MacLink, false, true));
-  assert(shouldAbortRecording(InputRoute::MacLink, true, false));
-  assert(!shouldAbortRecording(InputRoute::MacLink, true, true));
+  assert(shouldAbortRecording(InputRoute::MacLink, false, false));
+  assert(shouldAbortRecording(InputRoute::MacLink, true, true));
+  assert(!shouldAbortRecording(InputRoute::MacLink, true, false));
   assert(!shouldAbortRecording(InputRoute::LiveSession, false, false));
+
+  // Terminal callbacks consume the mode pinned when capture began, never the
+  // mutable page mode selected while the result was pending.
+  bool turnPinned = false;
+  bool dictationOnly = false;
+  InputMode callbackTurnMode = InputMode::Chat;
+  pinInputTurn(InputMode::BleKeyboard, callbackTurnMode, turnPinned,
+               dictationOnly);
+  assert(commitInputTurn(callbackTurnMode, turnPinned, dictationOnly));
+  persistedMode = InputMode::MacLink;
+  InputTurnTerminal success = consumeInputTurn(
+      callbackTurnMode, turnPinned, dictationOnly);
+  assert(success.active && success.mode == InputMode::BleKeyboard);
+  assert(success.keyboard);
+  assert(shouldDisplayLiveError(success, persistedMode));
+  assert(!turnPinned && !dictationOnly);
+  assert(callbackTurnMode == InputMode::Chat);
+
+  // A second terminal callback cannot reuse the consumed HID pin, and a new
+  // Chat turn is not contaminated by the previous keyboard turn.
+  const InputTurnTerminal duplicate = consumeInputTurn(
+      callbackTurnMode, turnPinned, dictationOnly);
+  assert(!duplicate.active && !duplicate.keyboard);
+  assert(!shouldDisplayLiveError(duplicate, persistedMode));
+
+  pinInputTurn(InputMode::BleKeyboard, callbackTurnMode, turnPinned,
+               dictationOnly);
+  assert(commitInputTurn(callbackTurnMode, turnPinned, dictationOnly));
+  const InputTurnTerminal error = consumeInputTurn(
+      callbackTurnMode, turnPinned, dictationOnly);
+  assert(error.active && error.keyboard);
+  assert(shouldDisplayLiveError(error, persistedMode));
+  assert(!turnPinned && !dictationOnly);
+
+  pinInputTurn(InputMode::Chat, callbackTurnMode, turnPinned,
+               dictationOnly);
+  assert(!dictationOnly);
+  const InputTurnTerminal nextTurn = consumeInputTurn(
+      callbackTurnMode, turnPinned, dictationOnly);
+  assert(nextTurn.active && nextTurn.mode == InputMode::Chat);
+  assert(!nextTurn.keyboard);
 }

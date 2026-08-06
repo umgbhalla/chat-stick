@@ -74,6 +74,8 @@ enum class OwnerFailure : uint8_t {
   IoFailed,
 };
 
+enum class CaptureServiceResult : uint8_t { Idle, Pending, Failed };
+
 enum class EventNotifyKind : uint8_t {
   None,
   Owner,
@@ -280,6 +282,10 @@ size_t bleNotificationValueSize(size_t attMtu);
 size_t captureServiceActionBudget(Transport transport, size_t audioFrameCount,
                                   bool includeStart,
                                   size_t bleValueSize);
+CaptureServiceResult classifyCaptureService(const OwnerView &owner,
+                                            Transport expectedTransport,
+                                            bool captureIdle,
+                                            bool transportError);
 
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,

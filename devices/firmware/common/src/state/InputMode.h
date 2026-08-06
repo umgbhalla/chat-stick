@@ -29,8 +29,48 @@ constexpr bool shouldDeliverTranscriptToKeyboard(InputMode turnMode) {
   return turnMode == InputMode::BleKeyboard;
 }
 
+struct InputTurnTerminal {
+  InputMode mode = InputMode::Chat;
+  bool active = false;
+  bool keyboard = false;
+};
+
+inline void pinInputTurn(InputMode selected, InputMode &turnMode,
+                         bool &active, bool &dictationOnly) {
+  turnMode = selected;
+  active = true;
+  dictationOnly = false;
+}
+
+inline bool commitInputTurn(InputMode turnMode, bool active,
+                            bool &dictationOnly) {
+  dictationOnly = active && turnMode == InputMode::BleKeyboard;
+  return dictationOnly;
+}
+
+inline void clearInputTurn(InputMode &turnMode, bool &active,
+                           bool &dictationOnly) {
+  turnMode = InputMode::Chat;
+  active = false;
+  dictationOnly = false;
+}
+
+inline InputTurnTerminal consumeInputTurn(InputMode &turnMode, bool &active,
+                                          bool &dictationOnly) {
+  const InputTurnTerminal terminal{
+      turnMode, active, active && turnMode == InputMode::BleKeyboard};
+  clearInputTurn(turnMode, active, dictationOnly);
+  return terminal;
+}
+
+constexpr bool shouldDisplayLiveError(const InputTurnTerminal &terminal,
+                                      InputMode currentMode) {
+  const InputMode errorMode = terminal.active ? terminal.mode : currentMode;
+  return errorMode != InputMode::MacLink;
+}
+
 constexpr bool shouldAbortRecording(InputRoute route, bool sendAdmitted,
-                                    bool transportDrained) {
+                                    bool captureFailed) {
   return route == InputRoute::MacLink &&
-         (!sendAdmitted || !transportDrained);
+         (!sendAdmitted || captureFailed);
 }

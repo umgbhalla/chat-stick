@@ -142,8 +142,8 @@ bool MacLinkTransport::captureIdle() const {
   return idle;
 }
 
-bool MacLinkTransport::serviceCapture(IPAddress localIp,
-                                      uint32_t maxMillis) {
+MacLinkProtocol::CaptureServiceResult
+MacLinkTransport::serviceCapture(IPAddress localIp, uint32_t maxMillis) {
   MacLinkProtocol::Transport transport = MacLinkProtocol::Transport::None;
   size_t audioCount = 0;
   bool includeStart = false;
@@ -165,7 +165,8 @@ bool MacLinkTransport::serviceCapture(IPAddress localIp,
     poll(localIp);
     delay(1);
   }
-  return captureIdle() && ownerView().sessionActive;
+  return MacLinkProtocol::classifyCaptureService(
+      ownerView(), transport, captureIdle(), _lastError[0] != '\0');
 }
 
 const char *MacLinkTransport::transportName() const {

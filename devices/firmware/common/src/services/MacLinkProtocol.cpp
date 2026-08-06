@@ -67,6 +67,26 @@ size_t captureServiceActionBudget(Transport transport, size_t audioFrameCount,
   return startActions + audioFrameCount * audioActions;
 }
 
+CaptureServiceResult classifyCaptureService(const OwnerView &owner,
+                                            Transport expectedTransport,
+                                            bool captureIdle,
+                                            bool transportError) {
+  if (transportError || expectedTransport == Transport::None) {
+    return CaptureServiceResult::Failed;
+  }
+  if (owner.sessionActive) {
+    if (owner.activeTransport != expectedTransport) {
+      return CaptureServiceResult::Failed;
+    }
+    return captureIdle ? CaptureServiceResult::Idle
+                       : CaptureServiceResult::Pending;
+  }
+  if (captureIdle || !owner.ready || owner.selected != expectedTransport) {
+    return CaptureServiceResult::Failed;
+  }
+  return CaptureServiceResult::Pending;
+}
+
 namespace {
 uint32_t nextEpoch(CallbackInbox &inbox) {
   if (++inbox.epoch == 0) {

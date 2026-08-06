@@ -179,6 +179,9 @@ private:
   /// Input mode fixed for transcript delivery until the turn completes.
   InputMode _turnInputMode = InputMode::Chat;
 
+  /// Whether a recording/result still owns the fixed input mode.
+  bool _turnInputModePinned = false;
+
   /// Destination fixed when capture starts so a turn cannot switch routes.
   InputRoute _recordingRoute = InputRoute::Reject;
 
