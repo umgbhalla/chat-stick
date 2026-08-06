@@ -1,0 +1,198 @@
+version: 2
+
+goal:
+  title: "Chat Stick Mac Link"
+  slug: "mac-link"
+  kind: existing_plan
+  tranche: "Design, implement, physically verify, and release the complete Mac Link path."
+  status: active
+  intake:
+    original_request: "Build a Koe-based macOS app and ESP Mac Link mode with Wi-Fi-preferred, BLE-fallback audio, fast paste, integrated controls, physical proof, and OTA."
+    interpreted_outcome: "The real Chat Stick acts as a private push-to-talk source for Koe without becoming a macOS microphone."
+    input_shape: existing_plan
+    audience: "Owner of the connected Mac and Waveshare Chat Stick"
+    authority: approved
+    proof_type: demo
+    completion_proof: "Physical Wi-Fi and BLE-fallback recordings transcribe and paste through the installed app; no virtual input exists; legacy modes pass; OTA is published and installed."
+    likely_misfire: "Shipping a virtual mic, a Cloudflare-dependent path, a simulator-only demo, or an uninstalled OTA artifact."
+    blind_spots_considered:
+      - "BLE throughput and packet loss"
+      - "LAN discovery and client isolation"
+      - "Authentication and session-token lifetime"
+      - "Koe Accessibility identity and reconnect persistence"
+      - "Wi-Fi and BLE coexistence on ESP32-S3"
+      - "Existing dirty worktree changes"
+    existing_plan_facts:
+      - "Koe commit 95523a2eeafd68abd957b267fda06e9d622e5659 exposes external 16 kHz PCM through SPRustBridge."
+      - "Waveshare firmware already captures 16 kHz mono PCM in 100 ms chunks."
+      - "BLE is the control/discovery plane; authenticated TCP is preferred; BLE notifications are fallback."
+
+rules:
+  pm_owns_state: true
+  one_active_task: true
+  max_write_workers: 1
+  no_implementation_without_worker_or_pm_task: true
+  no_completion_without_judge_or_pm_audit: true
+  planning_is_not_completion: true
+  queued_required_worker_blocks_completion: true
+  continuous_until_full_outcome: true
+  missing_input_or_credentials_do_not_stop_goal: true
+  preserve_and_validate_existing_plan: true
+  intake_misfire_must_be_audited: true
+
+agents:
+  scout: installed
+  worker: installed
+  judge: installed
+
+visual_board:
+  selected: local
+  local:
+    status: live
+    url: "http://goalbuddy.localhost:41737/mac-link/"
+    command: "npx goalbuddy board docs/goals/mac-link"
+  github_projects:
+    status: not_requested
+    url: null
+    command: "npx goalbuddy extend github-projects"
+    missing: []
+
+active_task: T001
+
+tasks:
+  - id: T001
+    type: pm
+    assignee: PM
+    status: active
+    reasoning_hint: high
+    objective: "Write and self-review the approved Mac Link design, including the integrated macOS controls and ESP menu information page, then obtain owner review."
+    inputs:
+      - "Approved hybrid architecture"
+      - "Koe commit 95523a2eeafd68abd957b267fda06e9d622e5659"
+      - "Current firmware BLE and audio paths"
+    constraints:
+      - "Documentation only."
+      - "No implementation before owner review."
+    expected_output:
+      - "docs/superpowers/specs/2026-08-06-chat-stick-mac-link-design.md"
+      - "Self-review with no placeholders or contradictory transport behavior"
+      - "Owner approval"
+    receipt: null
+
+  - id: T002
+    type: pm
+    assignee: PM
+    status: queued
+    reasoning_hint: high
+    objective: "Turn the approved design into a test-first implementation plan with exact files, interfaces, commands, and release gates."
+    inputs:
+      - "T001 receipt"
+    constraints:
+      - "Plan only."
+      - "Preserve the current dirty changes."
+    expected_output:
+      - "docs/superpowers/plans/2026-08-06-chat-stick-mac-link.md"
+    receipt: null
+
+  - id: T003
+    type: worker
+    assignee: Worker
+    status: queued
+    reasoning_hint: medium
+    objective: "Import the pinned Koe source and implement the Mac Link receiver, integrated controls, reconnect behavior, transcript delivery, and protocol checks test-first."
+    allowed_files:
+      - "apps/koe-mac-link/**"
+    verify:
+      - "Koe Mac Link unit tests"
+      - "Release app build"
+      - "Ad-hoc signed app launch"
+    stop_if:
+      - "Pinned upstream source or MIT attribution cannot be preserved."
+      - "Implementation would expose a CoreAudio input device."
+      - "Verification fails twice for the same unexplained reason."
+    receipt: null
+
+  - id: T004
+    type: worker
+    assignee: Worker
+    status: queued
+    reasoning_hint: high
+    objective: "Implement the shared authenticated Mac Link transport, Waveshare audio routing, persistent mode, and dedicated ESP menu page test-first."
+    allowed_files:
+      - "devices/firmware/common/**"
+      - "devices/firmware/waveshare/**"
+    verify:
+      - "Host protocol self-check"
+      - "Waveshare release firmware build"
+      - "Firmware size and partition fit"
+    stop_if:
+      - "The change requires altering the existing Cloudflare protocol."
+      - "The change breaks chat or BLE HID service initialization."
+      - "Verification fails twice for the same unexplained reason."
+    receipt: null
+
+  - id: T005
+    type: pm
+    assignee: PM
+    status: queued
+    reasoning_hint: high
+    objective: "Install the macOS app, flash the connected Waveshare device, and prove Wi-Fi transport, BLE fallback, automatic paste, reconnect persistence, menu status, and legacy modes on physical hardware."
+    inputs:
+      - "T003 receipt"
+      - "T004 receipt"
+    constraints:
+      - "Do not erase NVS unless separately authorized."
+      - "Do not accept simulator-only proof."
+      - "Do not publish OTA before this task passes."
+    expected_output:
+      - "Fresh app and firmware build evidence"
+      - "Physical Wi-Fi transcription and paste evidence"
+      - "Physical BLE-fallback transcription and paste evidence"
+      - "No virtual microphone evidence"
+      - "Legacy chat and HID evidence"
+    receipt: null
+
+  - id: T006
+    type: pm
+    assignee: PM
+    status: queued
+    reasoning_hint: high
+    objective: "Publish the verified Waveshare OTA release, verify remote provenance, install it on the physical device, and read back the running version."
+    inputs:
+      - "T005 receipt"
+    constraints:
+      - "Publish only the binary proven in T005."
+      - "Remote hash must match the proven local binary."
+    expected_output:
+      - "OTA version and URL"
+      - "Matching local and remote SHA-256"
+      - "Physical device installation and version readback"
+    receipt: null
+
+  - id: T999
+    type: judge
+    assignee: Judge
+    status: queued
+    reasoning_hint: high
+    objective: "Audit the entire Mac Link goal against the original request and fresh physical/release evidence."
+    inputs:
+      - "All task receipts"
+      - "Current git diff"
+      - "Installed app state"
+      - "Running device and OTA state"
+    constraints:
+      - "Do not implement."
+      - "Reject completion when any explicit requirement lacks direct evidence."
+    expected_output:
+      - "complete or not_complete"
+      - "full_outcome_complete: true or false"
+      - "Missing evidence"
+      - "Next task if incomplete"
+    receipt: null
+
+checks:
+  dirty_fingerprint: "devices/firmware/waveshare/src/Config.h; server/src/openrouter-session.ts"
+  last_verification:
+    result: unknown
+    task: null
+    commands: []
