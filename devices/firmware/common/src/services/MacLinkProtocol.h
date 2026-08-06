@@ -54,6 +54,18 @@ enum class LinkTeardown : uint8_t {
   BleLink,
 };
 
+struct SessionState {
+  bool active = false;
+  Transport transport = Transport::None;
+  uint32_t sessionId = 0;
+};
+
+struct TerminalClaim {
+  bool claimed = false;
+  Transport transport = Transport::None;
+  uint32_t sessionId = 0;
+};
+
 void writeU16(uint8_t *output, uint16_t value);
 void writeU32(uint8_t *output, uint32_t value);
 uint16_t readU16(const uint8_t *input);
@@ -63,6 +75,8 @@ StopQueueAction stopQueueAction(size_t pendingAudioFrames);
 size_t bleNotificationValueSize(size_t attMtu);
 bool activeSessionMustFail(bool sessionActive, Transport activeTransport,
                            LinkTeardown teardown);
+bool beginSession(SessionState &state, Transport transport, uint32_t sessionId);
+TerminalClaim claimTerminal(SessionState &state);
 
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,

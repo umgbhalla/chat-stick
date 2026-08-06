@@ -27,7 +27,7 @@ public:
 
   bool ready() const;
   bool linkConnected() const { return _linkConnected && _linkSecured; }
-  bool sessionActive() const { return _sessionActive; }
+  bool sessionActive() const;
   const char *transportName() const;
   const char *lastError() const { return _lastError; }
   uint32_t stateVersion() const { return _stateVersion; }
@@ -70,8 +70,8 @@ private:
   uint8_t _handshake[MacLinkProtocol::kHandshakeRequestSize] = {};
   size_t _handshakeSize = 0;
   uint32_t _handshakeStartedAt = 0;
-  uint32_t _sessionId = 0;
   uint32_t _stateVersion = 0;
+  uint32_t _pendingGeneration = 0;
   uint16_t _nextFrameId = 1;
   size_t _pendingHead = 0;
   size_t _pendingCount = 0;
@@ -79,7 +79,8 @@ private:
   size_t _pendingStopOffset = 0;
   IPAddress _localIp;
   MacLinkProtocol::Transport _selected = MacLinkProtocol::Transport::None;
-  MacLinkProtocol::Transport _active = MacLinkProtocol::Transport::None;
+  MacLinkProtocol::SessionState _session;
+  mutable portMUX_TYPE _sessionMux = portMUX_INITIALIZER_UNLOCKED;
   bool _initialized = false;
   bool _linkConnected = false;
   bool _linkSecured = false;
@@ -87,7 +88,6 @@ private:
   bool _audioSubscribed = false;
   bool _tcpListening = false;
   bool _tcpAuthenticated = false;
-  bool _sessionActive = false;
   bool _stopPending = false;
   bool _bootstrapDirty = true;
   bool _notifyAttempt = false;
@@ -102,19 +102,25 @@ private:
   void closeTcpClient();
   void select(MacLinkProtocol::Transport transport);
   bool transportAvailable(MacLinkProtocol::Transport transport) const;
-  bool sendFrame(MacLinkProtocol::FrameType type, const uint8_t *payload,
-                 size_t payloadSize, bool audioCharacteristic = false);
-  bool sendWire(const uint8_t *wire, size_t wireSize,
-                bool audioCharacteristic);
+  bool sendFrameOn(MacLinkProtocol::Transport transport, uint32_t sessionId,
+                   MacLinkProtocol::FrameType type, const uint8_t *payload,
+                   size_t payloadSize, bool audioCharacteristic = false);
+  bool sendWireOn(MacLinkProtocol::Transport transport, const uint8_t *wire,
+                  size_t wireSize, bool audioCharacteristic);
   bool sendBleLogical(const uint8_t *logical, size_t logicalSize,
                       BLECharacteristic *characteristic);
   int sendTcpBytes(const uint8_t *bytes, size_t size);
-  bool queueTcpFrame(const uint8_t *wire, size_t wireSize, size_t offset);
+  bool queueTcpFrame(uint32_t sessionId, const uint8_t *wire, size_t wireSize,
+                     size_t offset);
   void drainTcpFrames();
   bool drainPendingStop();
   void clearPending();
-  void completeSession();
+  void clearPendingLocked();
+  MacLinkProtocol::SessionState sessionSnapshot() const;
+  MacLinkProtocol::TerminalClaim claimTerminal(bool clearPending,
+                                                bool *hadPending = nullptr);
   void failSession(const char *error);
+  void failIo(const char *error);
   void markStateChanged();
 
   void onWrite(BLECharacteristic *characteristic) override;

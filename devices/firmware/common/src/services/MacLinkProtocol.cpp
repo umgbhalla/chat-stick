@@ -68,6 +68,25 @@ bool activeSessionMustFail(bool sessionActive, Transport activeTransport,
   return teardown == LinkTeardown::BleLink || activeTransport == Transport::WiFi;
 }
 
+bool beginSession(SessionState &state, Transport transport,
+                  uint32_t sessionId) {
+  if (state.active || transport == Transport::None) {
+    return false;
+  }
+  state = {true, transport, sessionId};
+  return true;
+}
+
+TerminalClaim claimTerminal(SessionState &state) {
+  if (!state.active) {
+    return {};
+  }
+  const TerminalClaim claim{true, state.transport, state.sessionId};
+  state.active = false;
+  state.transport = Transport::None;
+  return claim;
+}
+
 size_t encodeFrame(FrameType type, uint16_t flags, uint32_t sessionId,
                    const uint8_t *payload, size_t payloadSize, uint8_t *output,
                    size_t outputCapacity) {

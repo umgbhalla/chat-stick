@@ -29,6 +29,17 @@ int main() {
                                LinkTeardown::BleLink));
   assert(activeSessionMustFail(true, Transport::Bluetooth,
                                LinkTeardown::BleLink));
+  SessionState claimedState{};
+  assert(beginSession(claimedState, Transport::WiFi, 77));
+  assert(!beginSession(claimedState, Transport::Bluetooth, 78));
+  const TerminalClaim firstClaim = claimTerminal(claimedState);
+  assert(firstClaim.claimed);
+  assert(firstClaim.transport == Transport::WiFi);
+  assert(firstClaim.sessionId == 77);
+  assert(!claimedState.active);
+  assert(claimedState.transport == Transport::None);
+  const TerminalClaim secondClaim = claimTerminal(claimedState);
+  assert(!secondClaim.claimed);
   std::array<uint8_t, kMaxWireFrameSize> wire{};
   const uint8_t text[] = {'h', 'i'};
   const size_t textSize =
