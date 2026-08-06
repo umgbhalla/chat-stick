@@ -78,8 +78,8 @@ private:
   bool performOwnerAction();
   MacLinkProtocol::OwnerView ownerView() const;
   uint32_t ownerVersion() const;
-  void applyInboxes();
-  void applyOwnerSideEffects();
+  bool applyInboxes();
+  bool applyOwnerSideEffects();
   void resetHandshake();
   void setFailureError(MacLinkProtocol::OwnerFailure failure);
 

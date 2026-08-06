@@ -64,7 +64,9 @@ void MacLinkTransport::poll(IPAddress localIp) {
     return;
   }
 
-  applyInboxes();
+  if (applyInboxes()) {
+    return;
+  }
   if (localIp != _localIp) {
     const bool lost = localIp == IPAddress();
     _localIp = localIp;
@@ -78,12 +80,36 @@ void MacLinkTransport::poll(IPAddress localIp) {
       setFailureError(failure);
       applyOwnerSideEffects();
       stopTcp();
+      return;
     }
   }
 
   const MacLinkProtocol::OwnerView state = ownerView();
-  if (_bootstrap.pending(state.secured, state.eventSubscribed) &&
-      publishBootstrap()) {
+  bool urgentOwner = false;
+  bool activeOwner = false;
+  portENTER_CRITICAL(&_inboxMux);
+  urgentOwner = _owner.hasUrgentWork(_capture);
+  activeOwner = _owner.hasActiveWork(_capture);
+  portEXIT_CRITICAL(&_inboxMux);
+  const MacLinkProtocol::PollWork work = MacLinkProtocol::pollPriority(
+      urgentOwner, activeOwner,
+      _bootstrap.pending(state.secured, state.eventSubscribed),
+      _handshakeResponseOffset != 0);
+  if (work == MacLinkProtocol::PollWork::UrgentOwner) {
+    MacLinkProtocol::OwnerFailure failure;
+    portENTER_CRITICAL(&_inboxMux);
+    _owner.applyUrgent(_capture);
+    failure = _owner.takeFailure();
+    portEXIT_CRITICAL(&_inboxMux);
+    setFailureError(failure);
+    applyOwnerSideEffects();
+    return;
+  }
+  if (work == MacLinkProtocol::PollWork::ActiveOwner &&
+      performOwnerAction()) {
+    return;
+  }
+  if (work == MacLinkProtocol::PollWork::Bootstrap && publishBootstrap()) {
     return;
   }
   startTcpIfNeeded();
@@ -208,18 +234,32 @@ bool MacLinkTransport::publishBootstrap() {
   }
 
   uint32_t before = 0;
+  uint32_t attempt = 0;
+  bool armed = false;
   portENTER_CRITICAL(&_inboxMux);
+  attempt = _bootstrap.beginNotify();
+  armed = MacLinkProtocol::armEventNotify(
+      _callbacks, MacLinkProtocol::EventNotifyKind::Bootstrap, attempt);
+  if (!armed) {
+    _bootstrap.markDirty();
+  }
   before = _callbacks.notifyEpoch;
   portEXIT_CRITICAL(&_inboxMux);
+  if (!armed) {
+    return false;
+  }
   _events->notify();
   bool accepted = false;
   portENTER_CRITICAL(&_inboxMux);
   accepted = _callbacks.notifyEpoch != before && _callbacks.notifyAccepted;
+  if (!accepted) {
+    MacLinkProtocol::cancelArmedEventNotify(_callbacks);
+  }
+  _bootstrap.completeImmediate(attempt, accepted);
   portEXIT_CRITICAL(&_inboxMux);
   if (!accepted) {
     _lastError = "Mac Link bootstrap notify failed";
   }
-  _bootstrap.completeNotify(accepted);
   return true;
 }
 
@@ -386,14 +426,23 @@ bool MacLinkTransport::performOwnerAction() {
         action.target == MacLinkProtocol::IoTarget::BleAudio ? _audio : _events;
     bool callbackReady = false;
     uint32_t before = 0;
+    bool armed = true;
     portENTER_CRITICAL(&_inboxMux);
     callbackReady = _callbacks.connected && _callbacks.secured &&
                     (action.target == MacLinkProtocol::IoTarget::BleAudio
                          ? _callbacks.audioSubscribed
                          : _callbacks.eventSubscribed);
+    if (action.target == MacLinkProtocol::IoTarget::BleEvents) {
+      armed = callbackReady && MacLinkProtocol::armEventNotify(
+                                   _callbacks,
+                                   MacLinkProtocol::EventNotifyKind::Owner);
+    }
     before = _callbacks.notifyEpoch;
     portEXIT_CRITICAL(&_inboxMux);
-    if (characteristic && callbackReady) {
+    if (characteristic && callbackReady && !armed) {
+      result = MacLinkProtocol::IoResult::WouldBlock;
+    }
+    if (characteristic && callbackReady && armed) {
       characteristic->setValue(action.bytes, action.size);
       if (characteristic->getLength() == action.size &&
           std::memcmp(characteristic->getData(), action.bytes, action.size) ==
@@ -412,6 +461,10 @@ bool MacLinkTransport::performOwnerAction() {
   }
 
   portENTER_CRITICAL(&_inboxMux);
+  if (action.target == MacLinkProtocol::IoTarget::BleEvents &&
+      result != MacLinkProtocol::IoResult::Success) {
+    MacLinkProtocol::cancelArmedEventNotify(_callbacks);
+  }
   _owner.completeAction(_capture, result, completed);
   failure = _owner.takeFailure();
   portEXIT_CRITICAL(&_inboxMux);
@@ -436,7 +489,7 @@ uint32_t MacLinkTransport::ownerVersion() const {
   return version;
 }
 
-void MacLinkTransport::applyInboxes() {
+bool MacLinkTransport::applyInboxes() {
   MacLinkProtocol::OwnerFailure failure;
   portENTER_CRITICAL(&_inboxMux);
   _bootstrap.applyCallbacks(_callbacks);
@@ -444,10 +497,10 @@ void MacLinkTransport::applyInboxes() {
   failure = _owner.takeFailure();
   portEXIT_CRITICAL(&_inboxMux);
   setFailureError(failure);
-  applyOwnerSideEffects();
+  return applyOwnerSideEffects();
 }
 
-void MacLinkTransport::applyOwnerSideEffects() {
+bool MacLinkTransport::applyOwnerSideEffects() {
   bool close = false;
   bool rotate = false;
   portENTER_CRITICAL(&_inboxMux);
@@ -460,6 +513,7 @@ void MacLinkTransport::applyOwnerSideEffects() {
   if (rotate) {
     rotateToken();
   }
+  return close;
 }
 
 void MacLinkTransport::setFailureError(MacLinkProtocol::OwnerFailure failure) {
@@ -512,10 +566,16 @@ void MacLinkTransport::onWrite(BLECharacteristic *characteristic) {
   portEXIT_CRITICAL(&_inboxMux);
 }
 
-void MacLinkTransport::onStatus(BLECharacteristic *, Status status,
+void MacLinkTransport::onStatus(BLECharacteristic *characteristic, Status status,
                                 uint32_t) {
   portENTER_CRITICAL(&_inboxMux);
-  MacLinkProtocol::publishNotifyResult(_callbacks, status == SUCCESS_NOTIFY);
+  if (characteristic == _events) {
+    MacLinkProtocol::publishEventNotifyStatus(
+        _callbacks, status == SUCCESS_NOTIFY);
+  } else {
+    MacLinkProtocol::publishNotifyResult(_callbacks,
+                                         status == SUCCESS_NOTIFY);
+  }
   portEXIT_CRITICAL(&_inboxMux);
 }
 

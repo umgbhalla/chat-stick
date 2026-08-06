@@ -104,8 +104,17 @@ void ownerModelChecks() {
   assert(capture.terminal == TerminalIntent::Cancel);
   assert(!admitAudio(capture, firstPcm, sizeof(firstPcm)));
   assert(!admitStop(capture));
-  action = next(owner, capture);
-  assert(action.target == IoTarget::None);
+  BootstrapState dirtyBootstrap{};
+  for (int i = 0; i < 2; ++i) {
+    const uint32_t attempt = dirtyBootstrap.beginNotify();
+    dirtyBootstrap.completeImmediate(attempt, false);
+    assert(dirtyBootstrap.pending(true, true));
+  }
+  assert(pollPriority(owner.hasUrgentWork(capture),
+                      owner.hasActiveWork(capture),
+                      dirtyBootstrap.pending(true, true), true) ==
+         PollWork::UrgentOwner);
+  assert(owner.applyUrgent(capture));
   assert(!owner.view().sessionActive);
   assert(capture.audioCount == 0);
   assert(capture.terminal == TerminalIntent::None);
@@ -237,9 +246,35 @@ void bootstrapStateChecks() {
   bootstrap.applyCallbacks(callbacks);
   assert(bootstrap.pending(true, true));
 
-  bootstrap.completeNotify(false);
+  const uint32_t failedAttempt = bootstrap.beginNotify();
+  assert(armEventNotify(callbacks, EventNotifyKind::Bootstrap,
+                        failedAttempt));
+  publishEventNotifyStatus(callbacks, true);
+  bootstrap.completeImmediate(failedAttempt, callbacks.notifyAccepted);
+  assert(!bootstrap.pending(true, true));
+  publishEventNotifyStatus(callbacks, false);
+  bootstrap.applyCallbacks(callbacks);
   assert(bootstrap.pending(true, true));
-  bootstrap.completeNotify(true);
+
+  const uint32_t successfulAttempt = bootstrap.beginNotify();
+  assert(armEventNotify(callbacks, EventNotifyKind::Bootstrap,
+                        successfulAttempt));
+  publishEventNotifyStatus(callbacks, true);
+  bootstrap.completeImmediate(successfulAttempt, callbacks.notifyAccepted);
+  publishEventNotifyStatus(callbacks, true);
+  bootstrap.applyCallbacks(callbacks);
+  assert(!bootstrap.pending(true, true));
+
+  // A deferred owner-event failure, a stale event status, and an AUDIO status
+  // never re-arm a successfully completed bootstrap.
+  assert(armEventNotify(callbacks, EventNotifyKind::Owner));
+  publishEventNotifyStatus(callbacks, true);
+  publishEventNotifyStatus(callbacks, false);
+  bootstrap.applyCallbacks(callbacks);
+  assert(!bootstrap.pending(true, true));
+  publishEventNotifyStatus(callbacks, false);
+  publishNotifyResult(callbacks, false);
+  bootstrap.applyCallbacks(callbacks);
   assert(!bootstrap.pending(true, true));
 
   // A complete unsubscribe/resubscribe between polls retains the positive

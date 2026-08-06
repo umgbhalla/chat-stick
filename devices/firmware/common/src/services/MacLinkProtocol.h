@@ -74,6 +74,20 @@ enum class OwnerFailure : uint8_t {
   IoFailed,
 };
 
+enum class EventNotifyKind : uint8_t {
+  None,
+  Owner,
+  Bootstrap,
+};
+
+enum class PollWork : uint8_t {
+  UrgentOwner,
+  ActiveOwner,
+  Bootstrap,
+  Handshake,
+  Idle,
+};
+
 struct CallbackInbox {
   bool connected = false;
   bool secured = false;
@@ -93,6 +107,13 @@ struct CallbackInbox {
   uint32_t audioLossEpoch = 0;
   uint32_t selectionEpoch = 0;
   uint32_t notifyEpoch = 0;
+  EventNotifyKind armedEventNotify = EventNotifyKind::None;
+  EventNotifyKind outstandingEventNotify = EventNotifyKind::None;
+  uint32_t armedEventNotifyAttempt = 0;
+  uint32_t outstandingEventNotifyAttempt = 0;
+  uint32_t bootstrapResultEpoch = 0;
+  uint32_t bootstrapResultAttempt = 0;
+  bool bootstrapResultAccepted = false;
 };
 
 struct AudioSlot {
@@ -137,14 +158,19 @@ struct OwnerAction {
 class BootstrapState {
 public:
   void applyCallbacks(const CallbackInbox &callbacks);
-  void markDirty() { _dirty = true; }
+  void markDirty();
   bool pending(bool secured, bool eventSubscribed) const {
     return _dirty && secured && eventSubscribed;
   }
-  void completeNotify(bool accepted) { _dirty = !accepted; }
+  uint32_t beginNotify();
+  void completeImmediate(uint32_t attempt, bool accepted);
 
 private:
   uint32_t _seenEventSubscribeEpoch = 0;
+  uint32_t _seenBootstrapResultEpoch = 0;
+  uint32_t _nextAttempt = 1;
+  uint32_t _currentAttempt = 0;
+  uint32_t _inFlightAttempt = 0;
   bool _dirty = true;
 };
 
@@ -155,6 +181,12 @@ void publishSubscription(CallbackInbox &inbox, Subscription subscription,
                          bool subscribed);
 void publishSelection(CallbackInbox &inbox, Transport transport);
 void publishNotifyResult(CallbackInbox &inbox, bool accepted);
+bool armEventNotify(CallbackInbox &inbox, EventNotifyKind kind,
+                    uint32_t attempt = 0);
+void cancelArmedEventNotify(CallbackInbox &inbox);
+void publishEventNotifyStatus(CallbackInbox &inbox, bool accepted);
+PollWork pollPriority(bool urgentOwner, bool activeOwner, bool bootstrap,
+                      bool handshake);
 
 bool admitStart(CaptureInbox &inbox, const OwnerView &owner,
                 uint32_t sessionId);
@@ -170,6 +202,9 @@ public:
   void setTcpAuthenticated(bool authenticated, CaptureInbox &capture);
   void tcpLost(CaptureInbox &capture);
   OwnerView view() const;
+  bool hasUrgentWork(const CaptureInbox &capture) const;
+  bool hasActiveWork(const CaptureInbox &capture) const;
+  bool applyUrgent(CaptureInbox &capture);
   OwnerAction nextAction(CaptureInbox &capture, size_t bleValueSize);
   void completeAction(CaptureInbox &capture, IoResult result,
                       size_t bytesWritten);

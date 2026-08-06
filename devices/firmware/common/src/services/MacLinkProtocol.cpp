@@ -53,6 +53,18 @@ uint32_t nextEpoch(CallbackInbox &inbox) {
   }
   return inbox.epoch;
 }
+
+void clearEventNotify(CallbackInbox &inbox) {
+  if (inbox.outstandingEventNotify == EventNotifyKind::Bootstrap) {
+    inbox.bootstrapResultAttempt = inbox.outstandingEventNotifyAttempt;
+    inbox.bootstrapResultAccepted = false;
+    inbox.bootstrapResultEpoch = nextEpoch(inbox);
+  }
+  inbox.armedEventNotify = EventNotifyKind::None;
+  inbox.outstandingEventNotify = EventNotifyKind::None;
+  inbox.armedEventNotifyAttempt = 0;
+  inbox.outstandingEventNotifyAttempt = 0;
+}
 } // namespace
 
 void publishBleConnected(CallbackInbox &inbox) {
@@ -81,6 +93,7 @@ void publishBleDisconnected(CallbackInbox &inbox) {
   inbox.eventLossEpoch = epoch;
   inbox.audioEpoch = epoch;
   inbox.audioLossEpoch = epoch;
+  clearEventNotify(inbox);
 }
 
 void publishBleSecurity(CallbackInbox &inbox, bool secured) {
@@ -89,6 +102,7 @@ void publishBleSecurity(CallbackInbox &inbox, bool secured) {
   inbox.securityEpoch = epoch;
   if (!secured) {
     inbox.securityLossEpoch = epoch;
+    clearEventNotify(inbox);
   }
 }
 
@@ -102,6 +116,7 @@ void publishSubscription(CallbackInbox &inbox, Subscription subscription,
       inbox.eventSubscribeEpoch = epoch;
     } else {
       inbox.eventLossEpoch = epoch;
+      clearEventNotify(inbox);
     }
   } else {
     inbox.audioSubscribed = subscribed;
@@ -122,12 +137,98 @@ void publishNotifyResult(CallbackInbox &inbox, bool accepted) {
   inbox.notifyEpoch = nextEpoch(inbox);
 }
 
-void BootstrapState::applyCallbacks(const CallbackInbox &callbacks) {
-  if (callbacks.eventSubscribeEpoch == _seenEventSubscribeEpoch) {
+bool armEventNotify(CallbackInbox &inbox, EventNotifyKind kind,
+                    uint32_t attempt) {
+  if (kind == EventNotifyKind::None ||
+      inbox.armedEventNotify != EventNotifyKind::None ||
+      inbox.outstandingEventNotify != EventNotifyKind::None) {
+    return false;
+  }
+  inbox.armedEventNotify = kind;
+  inbox.armedEventNotifyAttempt = attempt;
+  return true;
+}
+
+void cancelArmedEventNotify(CallbackInbox &inbox) {
+  inbox.armedEventNotify = EventNotifyKind::None;
+  inbox.armedEventNotifyAttempt = 0;
+}
+
+void publishEventNotifyStatus(CallbackInbox &inbox, bool accepted) {
+  if (inbox.armedEventNotify != EventNotifyKind::None) {
+    publishNotifyResult(inbox, accepted);
+    if (accepted) {
+      inbox.outstandingEventNotify = inbox.armedEventNotify;
+      inbox.outstandingEventNotifyAttempt = inbox.armedEventNotifyAttempt;
+    }
+    inbox.armedEventNotify = EventNotifyKind::None;
+    inbox.armedEventNotifyAttempt = 0;
     return;
   }
-  _seenEventSubscribeEpoch = callbacks.eventSubscribeEpoch;
+  if (inbox.outstandingEventNotify == EventNotifyKind::None) {
+    return;
+  }
+  if (inbox.outstandingEventNotify == EventNotifyKind::Bootstrap) {
+    inbox.bootstrapResultAttempt = inbox.outstandingEventNotifyAttempt;
+    inbox.bootstrapResultAccepted = accepted;
+    inbox.bootstrapResultEpoch = nextEpoch(inbox);
+  }
+  inbox.outstandingEventNotify = EventNotifyKind::None;
+  inbox.outstandingEventNotifyAttempt = 0;
+}
+
+PollWork pollPriority(bool urgentOwner, bool activeOwner, bool bootstrap,
+                      bool handshake) {
+  if (urgentOwner) {
+    return PollWork::UrgentOwner;
+  }
+  if (activeOwner) {
+    return PollWork::ActiveOwner;
+  }
+  if (bootstrap) {
+    return PollWork::Bootstrap;
+  }
+  return handshake ? PollWork::Handshake : PollWork::Idle;
+}
+
+void BootstrapState::applyCallbacks(const CallbackInbox &callbacks) {
+  if (callbacks.eventSubscribeEpoch != _seenEventSubscribeEpoch) {
+    _seenEventSubscribeEpoch = callbacks.eventSubscribeEpoch;
+    markDirty();
+  }
+  if (callbacks.bootstrapResultEpoch == _seenBootstrapResultEpoch) {
+    return;
+  }
+  _seenBootstrapResultEpoch = callbacks.bootstrapResultEpoch;
+  if (callbacks.bootstrapResultAttempt != _inFlightAttempt) {
+    return;
+  }
+  _dirty = !callbacks.bootstrapResultAccepted;
+  _inFlightAttempt = 0;
+}
+
+void BootstrapState::markDirty() {
   _dirty = true;
+  _currentAttempt = 0;
+  _inFlightAttempt = 0;
+}
+
+uint32_t BootstrapState::beginNotify() {
+  uint32_t attempt = _nextAttempt++;
+  if (attempt == 0) {
+    attempt = _nextAttempt++;
+  }
+  _currentAttempt = attempt;
+  return attempt;
+}
+
+void BootstrapState::completeImmediate(uint32_t attempt, bool accepted) {
+  if (attempt != _currentAttempt) {
+    return;
+  }
+  _currentAttempt = 0;
+  _dirty = !accepted;
+  _inFlightAttempt = accepted ? attempt : 0;
 }
 
 bool admitStart(CaptureInbox &inbox, const OwnerView &owner,
@@ -220,6 +321,26 @@ OwnerView OwnerState::view() const {
           _selected,
           _activeTransport,
           _sessionId};
+}
+
+bool OwnerState::hasUrgentWork(const CaptureInbox &capture) const {
+  return _sessionActive && _activeTransport == Transport::WiFi &&
+         capture.terminal == TerminalIntent::Cancel &&
+         capture.cancelReason == 2;
+}
+
+bool OwnerState::hasActiveWork(const CaptureInbox &capture) const {
+  return _sessionActive &&
+         (_txSource != TxSource::None || capture.audioCount ||
+          capture.terminal != TerminalIntent::None);
+}
+
+bool OwnerState::applyUrgent(CaptureInbox &capture) {
+  if (!hasUrgentWork(capture)) {
+    return false;
+  }
+  teardown(capture, OwnerFailure::Backpressure, true);
+  return true;
 }
 
 void OwnerState::clearCapture(CaptureInbox &capture) {
@@ -364,10 +485,7 @@ void OwnerState::prepareFrame(CaptureInbox &, TxSource source,
 
 OwnerAction OwnerState::nextAction(CaptureInbox &capture,
                                    size_t bleValueSize) {
-  if (_sessionActive && _activeTransport == Transport::WiFi &&
-      capture.terminal == TerminalIntent::Cancel &&
-      capture.cancelReason == 2) {
-    teardown(capture, OwnerFailure::Backpressure, true);
+  if (applyUrgent(capture)) {
     return {};
   }
   if (_txSource == TxSource::None) {
