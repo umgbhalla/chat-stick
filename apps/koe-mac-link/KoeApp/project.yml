@@ -56,8 +56,10 @@ targetTemplates:
       - AppKit
       - ApplicationServices
       - Carbon
+      - CoreBluetooth
       - CoreAudio
       - AudioToolbox
+      - Network
       - ServiceManagement
       - Speech
       - UserNotifications
@@ -129,6 +131,8 @@ targets:
       - path: Koe/Clipboard/SPClipboardRestorePolicyTests.m
       - path: Koe/ChatStick/SPMacLinkProtocolTests.m
       - path: Koe/ChatStick/SPMacLinkProtocol.m
+      - path: Koe/ChatStick/SPChatStickLinkManagerTests.m
+      - path: Koe/ChatStick/SPChatStickLinkManager.m
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
@@ -137,4 +141,6 @@ targets:
     frameworks:
       - XCTest
       - Foundation
+      - CoreBluetooth
+      - Network
       - sdk: libsqlite3.tbd

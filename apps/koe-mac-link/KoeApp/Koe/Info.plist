@@ -33,6 +33,10 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Koe needs microphone access to capture your speech for voice input.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Koe uses Bluetooth to connect to your Chat Stick and receive audio.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Koe uses your local network to receive authenticated audio from your Chat Stick.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Koe uses on-device speech recognition to transcribe your voice input.</string>
 	<key>NSPrincipalClass</key>
