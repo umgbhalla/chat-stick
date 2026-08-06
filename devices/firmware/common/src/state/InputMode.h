@@ -48,6 +48,11 @@ constexpr bool shouldDeliverTranscriptToKeyboard(InputMode turnMode) {
   return turnMode == InputMode::BleKeyboard;
 }
 
+constexpr bool shouldEnterLiveConnecting(InputMode currentMode,
+                                         bool appInError) {
+  return currentMode != InputMode::MacLink && !appInError;
+}
+
 constexpr bool canChangeInputMode(InputMode current, InputMode requested,
                                   bool turnPinned) {
   return current == requested || !turnPinned;
@@ -105,6 +110,12 @@ inline InputTurnTerminal consumeInputTurn(InputMode &turnMode, bool &active,
       turnMode, active, active && turnMode == InputMode::BleKeyboard};
   clearInputTurn(turnMode, active, dictationOnly);
   return terminal;
+}
+
+inline InputTurnTerminal interruptInputTurnForConnectionTransition(
+    InputMode &turnMode, bool &active, bool &dictationOnly) {
+  return active ? consumeInputTurn(turnMode, active, dictationOnly)
+                : InputTurnTerminal{};
 }
 
 constexpr bool shouldDisplayLiveError(const InputTurnTerminal &terminal,

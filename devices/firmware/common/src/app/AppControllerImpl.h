@@ -118,19 +118,30 @@ void AppController::setup() {
   };
   callbacks.onActivity = [this]() { _powerManager.registerActivity(); };
   callbacks.onStatus = [this](const String &status) {
-    if (_inputMode != InputMode::MacLink && _appState != AppState::Error) {
-      setAppState(AppState::Connecting, status);
+    if (!shouldEnterLiveConnecting(_inputMode,
+                                   _appState == AppState::Error)) {
+      return;
     }
+    const bool interrupted = interruptPendingInputTurnForConnection();
+    const bool interruptionVisible =
+        _appState == AppState::Connecting &&
+        _statusText == "Transcription interrupted; reconnecting";
+    setAppState(AppState::Connecting,
+                interrupted || interruptionVisible
+                    ? "Transcription interrupted; reconnecting"
+                    : status);
   };
   callbacks.onServerReady = [this]() {
     exitBootMode();
     if (_appState == AppState::Connecting) {
+      interruptPendingInputTurnForConnection();
       handleInternetReady();
     }
   };
   callbacks.onReady = [this]() {
     exitBootMode();
     if (_appState == AppState::Connecting) {
+      interruptPendingInputTurnForConnection();
       handleInternetReady();
     }
   };
@@ -249,6 +260,17 @@ void AppController::setup() {
   callbacks.onError = [this](const String &category, const String &error) {
     const InputTurnTerminal terminal = consumeInputTurn(
         _turnInputMode, _turnInputModePinned, _dictationOnlyTurn);
+    if (terminal.active) {
+      _turn.clearResponse();
+      _turn.clearPendingReset();
+      _audio.stopPlayback();
+      if (_appState == AppState::Recording) {
+        _audio.stopRecording();
+        _recordingCommitted = false;
+        _recordingRoute = InputRoute::Reject;
+        _preCommitAudioChunkCount = 0;
+      }
+    }
     if (!shouldDisplayLiveError(terminal, _inputMode)) {
       return;
     }
@@ -575,6 +597,26 @@ bool AppController::rejectIfTurnPending(PendingTurnAction action) {
     return false;
   }
   showPendingInputTurnNotice();
+  return true;
+}
+
+bool AppController::interruptPendingInputTurnForConnection() {
+  const InputTurnTerminal terminal =
+      interruptInputTurnForConnectionTransition(
+          _turnInputMode, _turnInputModePinned, _dictationOnlyTurn);
+  if (!terminal.active) {
+    return false;
+  }
+  Log::client("Input", "pending turn interrupted by connection transition");
+  _turn.clearResponse();
+  _turn.clearPendingReset();
+  _audio.stopPlayback();
+  if (_appState == AppState::Recording) {
+    _audio.stopRecording();
+    _recordingCommitted = false;
+    _recordingRoute = InputRoute::Reject;
+    _preCommitAudioChunkCount = 0;
+  }
   return true;
 }
 
@@ -2220,6 +2262,7 @@ void AppController::processConnectingTimeout() {
 
   Log::client("WS", "ready timeout after %lu ms; reconnecting",
               now - _connectingSinceMs);
+  interruptPendingInputTurnForConnection();
   _live.disconnect();
   setAppState(AppState::Connecting, "Retrying AI...");
 }

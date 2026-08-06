@@ -413,6 +413,9 @@ private:
   /// Reject a disruptive user action before it mutates a pending live turn.
   bool rejectIfTurnPending(PendingTurnAction action);
 
+  /// Terminalize a pending turn before the live connection changes state.
+  bool interruptPendingInputTurnForConnection();
+
   /// Transition the app state and optionally replace status/error text.
   void setAppState(AppState state, const String &status = "",
                    const String &error = "");

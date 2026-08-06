@@ -120,4 +120,27 @@ int main() {
       callbackTurnMode, turnPinned, dictationOnly);
   assert(nextTurn.active && nextTurn.mode == InputMode::Chat);
   assert(!nextTurn.keyboard);
+
+  // A live connection transition interrupts a pending HID result exactly
+  // once before the controller enters Connecting. Ready/timeout and later
+  // actions observe the cleared pin.
+  pinInputTurn(InputMode::BleKeyboard, callbackTurnMode, turnPinned,
+               dictationOnly);
+  assert(commitInputTurn(callbackTurnMode, turnPinned, dictationOnly));
+  assert(shouldEnterLiveConnecting(InputMode::BleKeyboard, false));
+  const InputTurnTerminal interrupted =
+      interruptInputTurnForConnectionTransition(
+          callbackTurnMode, turnPinned, dictationOnly);
+  assert(interrupted.active && interrupted.keyboard);
+  assert(!turnPinned && !dictationOnly);
+  const bool timeoutSawPinnedTurn = turnPinned;
+  assert(!timeoutSawPinnedTurn);
+  const InputTurnTerminal duplicateReconnect =
+      interruptInputTurnForConnectionTransition(
+          callbackTurnMode, turnPinned, dictationOnly);
+  assert(!duplicateReconnect.active && !duplicateReconnect.keyboard);
+  assert(canPerformPendingTurnAction(PendingTurnAction::ModeChange,
+                                    turnPinned));
+  assert(!shouldEnterLiveConnecting(InputMode::MacLink, false));
+  assert(!shouldEnterLiveConnecting(InputMode::BleKeyboard, true));
 }
